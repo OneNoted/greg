@@ -1,0 +1,29 @@
+namespace greg
+
+pub struct Work { pub name: str, pub question: str, pub steps: str, pub answer: str }
+
+priv const MOST_WORK: u64 = 5
+priv const LONGEST_FIND: u64 = 1_100
+priv const LONGEST_STEPS: u64 = 4_000
+
+priv fn may_be_kept(j: Job, name: str, given: Input) -> bool {
+    if !(name is "find_person" | "stats" | "season" | "captures" | "territory" | "wynnbuilder" | "wiki" | "react" | "search_messages" | "read_messages" | "web_search" | "list_channels") { return false }
+    (given.server ?? "") == "" || (given.server ?? "") == j.asked.server
+}
+
+pub fn keep_step(j: Job, name: str, arguments: str, given: Input, found: str, now: u64) needs { Store } fails { Broken } {
+    if !may_be_kept(j, name, given) { return }
+    let step = "- $name ${clipped(arguments, 200)} gave: ${clipped(found.replace("\n", " / "), LONGEST_FIND)}${if found.len() > LONGEST_FIND { " (cut short here, you saw it whole)" } else { "" }}\n"
+    run("INSERT INTO work (message, place, at, user, name, question, steps, answer) VALUES (?, ?, ?, ?, ?, ?, ?, '') ON CONFLICT (message) DO UPDATE SET steps = substr(steps || excluded.steps, 1, $LONGEST_STEPS)", [text(j.asked.message), text(j.at), int(now), text(j.asked.user), text(j.asked.name), text(clipped(j.question, 300)), text(step)])?
+}
+
+pub fn close_work(message: str, place: str, answer: str) needs { Store } fails { Broken } { run("UPDATE work SET answer = ? WHERE message = ? AND place = ?", [text(answer), text(message), text(place)])? }
+
+pub fn recent_work(place: str, since: u64, now: u64) -> Vec<Work> needs { Store } fails { Broken } {
+    let out: Vec<Work> = []
+    for r in Store.rows("SELECT message, name, question, steps, answer FROM work WHERE place = ? AND at > ? AND answer <> '' ORDER BY at DESC LIMIT ?", [text(place), int(now.saturating_sub(6 * HOUR_MS)), int(MOST_WORK)])? {
+        if (std.num.parse_u64(r.text(0)) ?? 0) > since { out.push(Work { name: r.text(1), question: r.text(2), steps: r.text(3), answer: r.text(4) }) }
+    }
+    out.reverse()
+    out
+}

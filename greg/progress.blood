@@ -1,0 +1,105 @@
+namespace greg
+
+@derive(std.Json)
+pub struct Step { pub thought: str = "", pub name: str = "", pub arguments: str = "" }
+
+@derive(std.Json)
+pub struct Working { pub message: str, pub steps: Vec<Step> = [] }
+
+priv const MOST_STEPS: u64 = 6
+priv const LONGEST_THOUGHT: u64 = 200
+priv const TOOLS: [str; 6] = ["find_person", "search_messages", "read_messages", "web_search", "draw_chart", "read_audit_log"]
+
+priv fn plain(said: str) -> str {
+    let out = said.replace("\n", " ").replace("*", "").replace("`", "").replace("_", "\\_").replace("<", "").replace(">", "").trim()
+    clipped(out, LONGEST_THOUGHT)
+}
+
+priv fn sentences(said: str) -> str {
+    if said.len() <= LONGEST_THOUGHT { return plain(said) }
+    let head = "${said[..said.floor_char_boundary(LONGEST_THOUGHT)]}"
+    if (try head.rsplit_once(". ")) is .Ok(cut) && cut.before.len() > 40 { "${plain(cut.before)}." } else { plain(said) }
+}
+
+priv fn person(name: str) -> str {
+    let id = name.trim_matches("<@!>")
+    if is_id(id) { "<@$id>" } else { plain(name) }
+}
+
+pub fn told_step(s: Step) -> str {
+    if s.thought != "" {
+        let low = s.thought.lower()
+        for hidden in ["instruction", "system prompt", "<chat", "<soul", "<people", "<asker", "guideline"] { if low.contains(hidden) { return "" } }
+        let said = s.thought.clone()
+        for t in TOOLS { said = said.replace(" with $t", "").replace(" using $t", "").replace(t, "a lookup") }
+        return "💭 ${sentences(said.replace("\n", " ").trim())}"
+    }
+    let given = std.json.decode<Input>(s.arguments) catch { std.json.Bad { .. } => Input {} }
+    let name = person(given.name ?? "")
+    match s.name {
+        "find_person" => "🔎 looking up $name",
+        "stats" => match (given.what ?? "") {
+            "player" => "📊 checking the record of $name",
+            "progress" => "📊 going through the days of $name",
+            "activity" => "📊 counting what everyone did",
+            "guild" => "📊 going through the members of ${if name == "" { "SEQ" } else { name }}",
+            "map" => "🗺️ looking at the map",
+            _ => "📊 getting the numbers",
+        },
+        "season" => if given.territories is .None && given.captures is .None { "📊 looking at the season" } else { "📊 working out the season rating" },
+        "captures" => "🗺️ going through the captures${if (given.guild ?? given.territory ?? "") == "" { "" } else { " of ${plain(given.guild ?? given.territory ?? "")}" }}",
+        "wiki" => "📖 reading the wiki about “${plain(given.query ?? "")}”",
+        "wynnbuilder" => match (given.what ?? "") { "read" => "🛠️ taking the build apart", "solve" => "🛠️ working out the best gear", "make" => "🛠️ putting a build together", _ => "🛠️ going through the gear" },
+        "territory" => "🗺️ checking $name on the map",
+        "show_map" => "🗺️ getting the map",
+        "search_messages" => if (given.query ?? "") == "" { "🔎 searching old messages" } else { "🔎 searching messages for “${plain(given.query ?? "")}”" },
+        "read_messages" | "who_reacted" => "📜 reading back",
+        "read_audit_log" => "📋 going through the audit log",
+        "web_search" => "🌐 searching the web for “${plain(given.query ?? "")}”",
+        "draw_chart" => "🖌️ drawing it",
+        "attach_file" => "📝 writing it up",
+        _ => "",
+    }
+}
+
+priv fn draft_of(message: str) -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT id FROM drafts WHERE message = ?", [text(message)])?
+    if rows.is_empty() { "" } else { rows[0].text(0) }
+}
+
+@derive(std.Json)
+priv struct Drafted { id: str }
+
+pub fn show_work(w: Working) needs { Store, World } fails { Broken } {
+    let j = job(w.message) catch { Trouble { .. } => return, Broken { why } => fail Broken { why } }
+    let lines: Vec<str> = []
+    for s in w.steps {
+        let said = told_step(s)
+        if said != "" && !lines.contains(said) { lines.push(said) }
+    }
+    if lines.is_empty() { return }
+    let from = lines.len().saturating_sub(MOST_STEPS)
+    let post = answer_to(w.message, "-# ${std.text.join(lines.slice(from, lines.len()), "\n-# ")}…", "${w.message}-work")
+    let draft = draft_of(w.message)?
+    if draft != "" {
+        let _ = one(discord("PATCH", "channels/${j.at}/messages/$draft", std.json.encode(Edit { content: post.content.clone() })))
+        return
+    }
+    let made = one(discord("POST", "channels/${j.at}/messages", std.json.encode(post))).read<Drafted>() catch { Trouble { .. } => return }
+    run("INSERT OR REPLACE INTO drafts (message, id) VALUES (?, ?)", [text(w.message), text(made.id)])?
+}
+
+@derive(std.Json)
+priv struct Edit { content: str, allowed_mentions: Mentions = Mentions {} }
+
+pub fn over_draft(message: str, at: str, said: str, may_edit: bool, files: Vec<File>) -> bool needs { Store, World } fails { Broken } {
+    let draft = draft_of(message)?
+    if draft == "" { return false }
+    if may_edit && number("SELECT count(*) FROM approvals WHERE message = ?", [text(message)])? == 0 {
+        let call = discord("PATCH", "channels/$at/messages/$draft", std.json.encode(Edit { content: said.clone() }))
+        call.files = files.clone()
+        if one(call).is_fine() { return true }
+    }
+    let _ = one(discord("DELETE", "channels/$at/messages/$draft"))
+    false
+}

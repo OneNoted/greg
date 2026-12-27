@@ -1,0 +1,13 @@
+[
+  {
+    "name": "greg",
+    "description": "Open Greg: settings for his admins, your memories for everyone",
+    "contexts": [
+      0,
+      1
+    ],
+    "integration_types": [
+      0
+    ]
+  }
+]

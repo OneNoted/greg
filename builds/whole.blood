@@ -1,0 +1,105 @@
+namespace builds
+
+pub struct Data { pub stock: Stock, pub books: Stock, pub aspects: [u8], pub tree: [u8], pub majors: [u8], pub sizes: Sizes, pub names: Map<str, u64> }
+
+pub fn titled(class: str) -> str { if class == "" { "" } else { "${class[0..1].upper()}${class[1..]}" } }
+
+pub fn within<T: std.Json>(data: [u8], name: str) -> Vec<T> {
+    let top = std.json.Cursor.new(data)
+    let part = top.field(name) catch { std.json.Bad { .. } => return [] }
+    std.json.decode_bytes<Vec<T>>(part.raw() catch { std.json.Bad { .. } => return [] }) catch { std.json.Bad { .. } => [] }
+}
+
+pub fn active(nodes: Vec<Node>, bits: Vec<bool>) -> Vec<u64> {
+    let (seen, on): (Vec<u64>, Vec<u64>) = ([], [])
+    let root: u64 = 0
+    for n in nodes { if n.parents.is_empty() { root = n.id } }
+    on.push(root)
+    let stack: Vec<(u64, u64)> = [(root, 0)]
+    let at: u64 = 0
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let (head, from) = stack[top]
+        let next: Option<u64> = .None
+        for n in from..nodes.len() { if nodes[n].parents.contains(head) && !seen.contains(nodes[n].id) { next = .Some(n); break } }
+        let .Some(n) = next else { stack.truncate(top); continue }
+        stack[top] = (head, n + 1)
+        seen.push(nodes[n].id)
+        let is_on = at < bits.len() && bits[at]
+        at += 1
+        if is_on { on.push(nodes[n].id); stack.push((nodes[n].id, 0)) }
+    }
+    on
+}
+
+pub fn worn_sets(w: Whole, sets: Vec<SetOf>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for n in 0..sets.len() {
+        let count: u64 = 0
+        for g in w.worn { if g.gear.set == .Some(n) { count += 1 } }
+        if count > 0 && count <= sets[n].bonuses.len() { out.push((n, count - 1)) }
+    }
+    out
+}
+
+pub fn whole_of(b: Build, d: Data) -> Whole {
+    let out = Whole { build: b.clone(), worn: [], tomes: [], nodes: [], on: [], extras: [], aspects: [], lost: [], unsure: [], has_custom: false }
+    for slot in 0..9u64 {
+        let label = SLOTS[slot]
+        match b.pieces[slot] {
+            .Nothing => {},
+            .Item(id) => if d.stock.find(id) is .Some(g) { out.worn.push(Worn { slot, gear: g }) } else { out.lost.push("The $label is an item that this version of the game does not have") },
+            .Crafted(_) => out.unsure.push(if slot == WEAPON { "the crafted weapon, its aspects and abilities" } else { "the crafted $label" }),
+            .Custom(_) => { out.has_custom = true; out.unsure.push(if slot == WEAPON { "the made-up weapon, its aspects and abilities" } else { "the made-up $label" }) },
+        }
+    }
+    for n in 0..b.tomes.len() {
+        if b.tomes[n] is .Some(id) { if d.books.find(id) is .Some(book) { out.tomes.push((n, book)) } else { out.lost.push("It has a tome that this version of the game does not have") } }
+    }
+    let class = whole_class(out)
+    if class == "" { return out }
+    out.aspects = within<Aspect>(d.aspects, titled(class))
+    let tree = within<Node>(d.tree, titled(class))
+    if b.tree.any({ bit => bit }) { out.on = active(tree, b.tree) }
+    out.nodes = plain_hits(class)
+    out.nodes.append_move(move tree)
+    let count = out.nodes.len()
+    for own in b.aspects { if own is .Some(pair) { for k in out.aspects { if k.id == pair.0 && pair.1 <= k.tiers.len() { for n in k.tiers[pair.1 - 1].abilities { if n.dependencies.all({ id => out.on.contains(id) }) { out.nodes.push(n.clone()) } } } } } }
+    out.nodes.append_move(major_nodes(majors_worn(out, d.stock.sets), class, d.majors, out.on))
+    settle(mut out.nodes)
+    out.extras = [n for n in count..out.nodes.len()]
+    out
+}
+
+priv fn majors_worn(w: Whole, sets: Vec<SetOf>) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in w.worn { for m in g.gear.majors { out.push(m.clone()) } }
+    for s in worn_sets(w, sets) { for m in sets[s.0].bonuses[s.1].majors { out.push(m.clone()) } }
+    out
+}
+
+pub fn whole_class(w: Whole) -> str {
+    for g in w.worn { if g.slot == WEAPON { return class_for(g.gear.kind) } }
+    ""
+}
+
+pub fn tree_of(w: Whole) -> Vec<u64> { [n for n in 0..w.nodes.len() if w.nodes[n].cost > 0 && !w.extras.contains(n) && w.on.contains(w.nodes[n].id)] }
+
+pub struct Sight { pub kit: Kit, pub figures: Figures, pub marks: Vec<f64> }
+
+pub fn sight_of(w: Whole, d: Data, on: Vec<u64>) -> Sight {
+    let kit = kit_of(w.nodes, ordered_nodes(w.nodes, on, w.extras), d.names)
+    let m: Vec<f64> = Vec.filled(MARKS, 0.0)
+    let arms = Weapon { hits: [(0.0, 0.0); 6], speed: 3, guard: 1.0 }
+    for g in w.worn {
+        add_marks(mut m, marks_of(g.gear, d.names), 1.0)
+        if g.slot == WEAPON { arms = weapon_of(g.gear, w.build.powders[WEAPON], d.sizes.powder_tiers) } else { add_marks(mut m, armour_marks(w.build.powders[g.slot], d.sizes.powder_tiers), 1.0) }
+    }
+    for t in w.tomes { add_marks(mut m, marks_of(t.1, d.names), 1.0) }
+    for s in worn_sets(w, d.stock.sets) { add_marks(mut m, marks_of(d.stock.sets[s.0].bonuses[s.1], d.names), 1.0) }
+    add_marks(mut m, kit.marks, 1.0)
+    let ends = points_of(w, d.stock.sets).ends
+    for p in 0..5u64 { m[STR + p] = ends[p].to_f64() }
+    let figures = figures_of(kit, arms, m, w.build.level)
+    Sight { kit, figures, marks: m }
+}

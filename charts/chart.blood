@@ -1,0 +1,287 @@
+namespace charts
+
+@derive(std.Json)
+pub struct Row { pub name: str, pub values: Vec<f64> = [] }
+
+@derive(std.Json)
+pub struct Chart { pub title: str, pub note: str = "", pub kind: str = "bars", pub series: Vec<str> = [], pub rows: Vec<Row> = [], pub marked: str = "" }
+
+priv struct Word { x: f64, y: f64, side: f64, style: Style, said: str }
+
+priv struct Sheet { shapes: str = "", words: Vec<Word> = [] }
+
+priv const WIDTH: f64 = 1200.0
+priv const PAD: f64 = 56.0
+priv const TOP: f64 = 148.0
+priv const FOOT: f64 = 76.0
+priv const PAPER: u32 = 0x14121f
+priv const LINE: u32 = 0x2b2840
+priv const DIM: u32 = 0x8d89a6
+priv const LIGHT: u32 = 0xc9c5de
+priv const WHITE: u32 = 0xf7f5ff
+priv const MARKED: str = "#cf8020"
+priv const HUES: [str; 5] = ["#9b7bff", "#22a884", "#cf8020", "#3b8fe6", "#d9558f"]
+priv const SKULL: [str; 11] = ["...XXXXXX...", ".XXXXXXXXXX.", "XXXXXXXXXXXX", "XX..XXXXXXXX", "XX..XXXX..XX", "XX..X..X..XX", "XXXXX..XXXXX", ".XXXXXXXXXX.", "...X.X.X.X..", "...X.X.X.X..", "............"]
+
+priv fn hex(ink: u32) -> str { "#${std.text.fmt_hex_u64(ink.to_u64(), 6)}" }
+
+priv fn Sheet.box(mut s: Sheet, x: f64, y: f64, w: f64, h: f64, fill: str) { if w > 0.0 && h > 0.0 { s.shapes.push("<rect x=\"$x\" y=\"$y\" width=\"$w\" height=\"$h\" fill=\"$fill\"/>") } }
+
+priv fn Sheet.right_bar(mut s: Sheet, x: f64, y: f64, w: f64, h: f64, fill: str) {
+    let r = (w / 2.0).min(4.0)
+    let (e, b) = (x + w, y + h)
+    s.shapes.push("<path fill=\"$fill\" d=\"M$x ${y}L${e - r} ${y}Q$e $y $e ${y + r}L$e ${b - r}Q$e $b ${e - r} ${b}L$x ${b}Z\"/>")
+}
+
+priv fn Sheet.top_bar(mut s: Sheet, x: f64, y: f64, w: f64, h: f64, fill: str) {
+    let r = (h / 2.0).min(4.0)
+    let (e, b) = (x + w, y + h)
+    s.shapes.push("<path fill=\"$fill\" d=\"M$x ${b}L$x ${y + r}Q$x $y ${x + r} ${y}L${e - r} ${y}Q$e $y $e ${y + r}L$e ${b}Z\"/>")
+}
+
+priv fn Sheet.say(mut s: Sheet, x: f64, y: f64, side: f64, style: Style, said: str) { s.words.push(Word { x, y, side, style, said: said.clone() }) }
+
+priv fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out: str = ""
+    for at in 0..digits.len() {
+        if at > 0 && (digits.len() - at) % 3 == 0 { out.push(",") }
+        out.push("${digits[at..at + 1]}")
+    }
+    out
+}
+
+priv fn tenths(v: f64) -> str {
+    let n = (v * 10.0).round().to_u64()
+    if n % 10 == 0 { "${n / 10}" } else { "${n / 10}.${n % 10}" }
+}
+
+pub fn shown(v: f64) -> str {
+    if v < 0.0 { return "-${shown(0.0 - v)}" }
+    if v >= 1_000_000_000_000.0 { return "${tenths(v / 1_000_000_000_000.0)}T" }
+    if v >= 1_000_000_000.0 { return "${tenths(v / 1_000_000_000.0)}B" }
+    if v >= 1_000_000.0 { return "${tenths(v / 1_000_000.0)}M" }
+    if v < 100.0 { tenths(v) } else { grouped(v.round().to_u64()) }
+}
+
+priv fn step_for(most: f64) -> f64 {
+    let step: f64 = 1.0
+    while step * 5.0 < most { step *= 10.0 }
+    while step > 0.0001 && step / 2.0 * 5.0 >= most { step /= 2.0 }
+    if step < 1.0 { 1.0 } else { step }
+}
+
+priv fn total(r: Row) -> f64 {
+    let sum: f64 = 0.0
+    for v in r.values { sum += v.max(0.0) }
+    sum
+}
+
+priv fn highest(c: Chart) -> f64 {
+    let most: f64 = 0.0
+    for r in c.rows { most = most.max(total(r)) }
+    most.max(1.0)
+}
+
+priv fn hue(at: u64) -> str { "${HUES[at % 5]}" }
+
+priv fn legend(mut s: Sheet, c: Chart, y: f64) {
+    if c.series.len() < 2 { return }
+    let x = PAD
+    for at in 0..c.series.len() {
+        s.shapes.push("<rect x=\"$x\" y=\"${y - 7.0}\" width=\"14\" height=\"14\" rx=\"3\" fill=\"${hue(at)}\"/>")
+        let style = sans(19.0, LIGHT)
+        s.say(x + 22.0, y, 0.0, style, c.series[at])
+        x += 22.0 + style.width(c.series[at]) + 30.0
+    }
+}
+
+priv fn bars(mut s: Sheet, c: Chart, top: f64) -> f64 {
+    let name_style = sans(22.0, WHITE)
+    let wide: f64 = 60.0
+    for r in c.rows { wide = wide.max(name_style.width(r.name)) }
+    wide = wide.min(330.0)
+    let start = PAD + 46.0 + wide + 20.0
+    let room = WIDTH - PAD - 110.0 - start
+    let most = highest(c)
+    let y = top
+    for at in 0..c.rows.len() {
+        let r: view Row = c.rows[at]
+        let middle = y + 20.0
+        s.say(PAD + 30.0, middle, 1.0, mono(17.0, DIM), "${at + 1}")
+        s.say(PAD + 46.0, middle, 0.0, name_style, name_style.fit(r.name, wide, false))
+        let x = start
+        for i in 0..r.values.len() {
+            let w = r.values[i].max(0.0) / most * room
+            if w < 0.5 { continue }
+            let last = i + 1 == r.values.len()
+            let fill = if r.values.len() == 1 && c.marked != "" && r.name == c.marked { "$MARKED" } else { hue(i) }
+            if last { s.right_bar(x, middle - 11.0, w, 22.0, fill) } else { s.box(x, middle - 11.0, (w - 2.0).max(1.0), 22.0, fill) }
+            x += w
+        }
+        s.say(x.max(start) + 12.0, middle, 0.0, sans(20.0, LIGHT), shown(total(r)))
+        y += 42.0
+    }
+    y
+}
+
+priv fn grid(mut s: Sheet, most: f64, left: f64, top: f64, bottom: f64) -> f64 {
+    let step = step_for(most)
+    let ceiling = (most / step).ceil() * step
+    let v: f64 = 0.0
+    while v <= ceiling + step / 2.0 {
+        let y = bottom - v / ceiling * (bottom - top)
+        s.box(left, y.round(), WIDTH - PAD - left, 1.0, hex(LINE))
+        s.say(left - 14.0, y, 1.0, sans(18.0, DIM), shown(v))
+        v += step
+    }
+    ceiling
+}
+
+priv fn columns(mut s: Sheet, c: Chart, top: f64) -> f64 {
+    let (left, bottom) = (PAD + 84.0, top + 400.0)
+    let ceiling = grid(mut s, highest(c), left, top, bottom)
+    let slot = (WIDTH - PAD - left) / c.rows.len().to_f64()
+    let thick = (slot * 0.62).min(56.0)
+    let every = (c.rows.len() + 13) / 14
+    for at in 0..c.rows.len() {
+        let r: view Row = c.rows[at]
+        let x = left + slot * (at.to_f64() + 0.5) - thick / 2.0
+        let y = bottom
+        for i in 0..r.values.len() {
+            let h = r.values[i].max(0.0) / ceiling * (bottom - top)
+            if h < 1.0 { continue }
+            let above: f64 = 0.0
+            for k in i + 1..r.values.len() { above += r.values[k].max(0.0) }
+            if above / ceiling * (bottom - top) < 1.0 { s.top_bar(x, y - h, thick, h, hue(i)) } else { s.box(x, y - h + 2.0, thick, (h - 2.0).max(1.0), hue(i)) }
+            y -= h
+        }
+        if c.rows.len() <= 14 { s.say(x + thick / 2.0, y - 16.0, 0.5, sans(17.0, LIGHT), shown(total(r))) }
+        if at % every == 0 { s.say(x + thick / 2.0, bottom + 24.0, 0.5, sans(18.0, DIM), r.name) }
+    }
+    bottom + 48.0
+}
+
+priv fn lines_of(mut s: Sheet, c: Chart, top: f64) -> f64 {
+    let (left, bottom) = (PAD + 84.0, top + 400.0)
+    let most: f64 = 1.0
+    for r in c.rows { for v in r.values { most = most.max(v) } }
+    let ceiling = grid(mut s, most, left, top, bottom)
+    let gap = (WIDTH - PAD - 40.0 - left) / (std.num.max(c.rows.len(), 2) - 1).to_f64()
+    let count = if c.series.is_empty() { 1 } else { c.series.len() }
+    for i in 0..count {
+        let path: str = ""
+        let (x, y, peak, peak_x, peak_y): (f64, f64, f64, f64, f64) = (0.0, 0.0, -1.0, 0.0, 0.0)
+        for at in 0..c.rows.len() {
+            let v = c.rows[at].values.get_cloned(i) ?? 0.0
+            x = left + 12.0 + gap * at.to_f64()
+            y = bottom - v.max(0.0) / ceiling * (bottom - top)
+            path.push(if at == 0 { "M$x $y" } else { "L$x $y" })
+            if v > peak { peak = v; peak_x = x; peak_y = y }
+        }
+        if count == 1 { s.shapes.push("<path d=\"${path}L$x ${bottom}L${left + 12.0} ${bottom}Z\" fill=\"${hue(i)}\" fill-opacity=\"0.12\"/>") }
+        s.shapes.push("<path d=\"$path\" fill=\"none\" stroke=\"${hue(i)}\" stroke-width=\"3\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>")
+        for (px, py) in [(x, y), (peak_x, peak_y)] { s.shapes.push("<circle cx=\"$px\" cy=\"$py\" r=\"6\" fill=\"${hue(i)}\" stroke=\"${hex(PAPER)}\" stroke-width=\"2\"/>") }
+        if count == 1 {
+            s.say(peak_x, peak_y - 22.0, if peak_x > WIDTH - 200.0 { 1.0 } else { 0.5 }, sans(20.0, WHITE), shown(peak))
+            if x - peak_x > 60.0 { s.say(x, y - 22.0, 1.0, sans(20.0, LIGHT), shown(c.rows[c.rows.len() - 1].values.get_cloned(0) ?? 0.0)) }
+        }
+    }
+    let every = (c.rows.len() + 13) / 14
+    for at in 0..c.rows.len() { if at % every == 0 { s.say(left + 12.0 + gap * at.to_f64(), bottom + 24.0, 0.5, sans(18.0, DIM), c.rows[at].name) } }
+    bottom + 48.0
+}
+
+priv fn skull(mut s: Sheet, x: f64, y: f64, px: f64) {
+    for r in 0..SKULL.len() {
+        let row = SKULL[r]
+        for i in 0..row.len() { if row.byte(i) == 'X' { s.box(x + i.to_f64() * px, y + r.to_f64() * px, px + 0.2, px + 0.2, hue(0)) } }
+    }
+}
+
+priv const MOST_ROWS: u64 = 120
+priv const HUGEST: f64 = 1.0e12
+
+priv fn tamed(move c: Chart) -> Chart {
+    c.rows.truncate(MOST_ROWS)
+    for r in mut c.rows { for v in mut r.values { v = if v > 0.0 - HUGEST && v < HUGEST { v } else { 0.0 } } }
+    c
+}
+
+pub fn drawn(asked: Chart) -> Vec<u8> {
+    let c = tamed(asked.clone())
+    let s = Sheet {}
+    let title = sans(38.0, WHITE)
+    s.say(PAD, 60.0, 0.0, title, title.fit(c.title, WIDTH - 2.0 * PAD, false))
+    if c.note != "" { s.say(PAD, 102.0, 0.0, light(21.0, DIM), light(21.0, DIM).fit(c.note, WIDTH - 2.0 * PAD, false)) }
+    let top = TOP
+    if c.series.len() > 1 { legend(mut s, c, top); top += 44.0 }
+    let end = match c.kind { "columns" => columns(mut s, c, top), "line" => lines_of(mut s, c, top), _ => bars(mut s, c, top) }
+    let height = end + FOOT
+    skull(mut s, PAD, height - 48.0, 2.4)
+    s.say(PAD + 42.0, height - 36.0, 0.0, sans(18.0, DIM), "Greg, from api.wynncraft.com and Sequoia")
+    paint(s, height)
+}
+
+priv fn packed(ink: u32) -> u32 { 0xff000000 | (ink & 255) << 16 | ink & 0xff00 | ink >> 16 }
+
+priv fn paint(s: Sheet, height: f64) -> Vec<u8> {
+    let (w, h) = (WIDTH.to_u64(), height.ceil().to_u64())
+    let paper = svg.Canvas { width: w, height: h, pixels: Vec.filled(w * 4 * h, 0) }
+    let tools = svg.svg_context_new()
+    svg.canvas_clear(mut paper, packed(PAPER))
+    let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\">${s.shapes}</svg>"
+    if (try svg.probe_svg_viewport(drawing, w, h)) is .Ok(view_of_it) { svg.render_svg_into(drawing, view_of_it, 0, false, mut paper, mut tools) }
+    for t in s.words {
+        let pen = t.x - t.style.width(t.said) * t.side
+        let scale = t.style.px / 1000.0
+        let y = (t.y + t.style.px * 0.36).round()
+        for ch in t.said.chars() {
+            let i = t.style.face.glyph(ch) ?? continue
+            trace(mut tools.path, i)
+            svg.raster_fill_solid(mut paper, tools.path, svg.Transform { a: scale, b: 0.0, c: 0.0, d: scale, e: pen, f: y }, .NonZero, packed(t.style.ink), mut tools.raster_sc)
+            pen += GLYPHS[i].1.to_f64() * scale
+        }
+    }
+    png(move paper)
+}
+
+priv fn chunk(mut out: Vec<u8>, name: [u8; 4], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let start = out.len()
+    out.push_bytes(name)
+    out.push_bytes(data)
+    let crc = std.hash.crc32(out[start..])
+    out.push_u32_be(crc)
+}
+
+// https://www.w3.org/TR/png-3/#11IHDR
+priv fn png(move paper: svg.Canvas) -> Vec<u8> {
+    let header: Vec<u8> = []
+    header.push_u32_be(paper.width.to_u32())
+    header.push_u32_be(paper.height.to_u32())
+    header.push_bytes(b"\x08\x02\x00\x00\x00")
+    let rows: Vec<u8> = Vec.with_capacity((paper.width * 3 + 1) * paper.height)
+    for y in 0..paper.height {
+        rows.push(0)
+        for x in 0..paper.width {
+            let at = (y * paper.width + x) * 4
+            rows.push(paper.pixels[at])
+            rows.push(paper.pixels[at + 1])
+            rows.push(paper.pixels[at + 2])
+        }
+    }
+    let out: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+    chunk(mut out, b"IHDR", header)
+    chunk(mut out, b"IDAT", std.compress.deflate.deflate_zlib_level(rows, 6))
+    chunk(mut out, b"IEND", [])
+    out
+}
+
+pub shareable extern service Js { fn png(bytes: [u8]) = "js_png"; }
+
+@export("charts_draw")
+pub fn draw(input: [u8]) needs { Js } {
+    let c = std.json.decode_bytes<Chart>(input) catch { std.json.Bad { .. } => return }
+    if !c.rows.is_empty() { Js.png(drawn(c)) }
+}

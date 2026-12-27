@@ -1,0 +1,6 @@
+Package {
+    name: "edge"
+    caps: [.Clock]
+    deps: [Dep { name: "greg" }]
+    ffi: Ffi { symbols: ["greg_*", "js_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

@@ -1,0 +1,93 @@
+namespace builds
+
+pub struct Goal { pub hit: f64, pub life: f64, pub speed: f64, pub regen: f64, pub fight: f64, pub floor: f64, pub extra: Vec<(u64, f64)>, pub most_skills: u64, pub is_cheap: bool }
+
+pub struct Rhythm { pub casts: Vec<(u64, f64)>, pub lasting: Vec<u64>, pub hits: bool }
+
+@derive(Copy)
+pub struct Outcome { pub damage: f64, pub spells: f64, pub used: f64, pub gained: f64, pub kept: f64 }
+
+priv const FLOOR: f64 = 18_000.0
+priv const LIFE: f64 = 0.3
+priv const FIGHT: f64 = 20.0
+priv const LAST_LEVEL: f64 = 121.0
+priv const SLOWEST: f64 = -10.0
+priv const ENOUGH_SPEED: f64 = 80.0
+priv const LEAST_MANA: f64 = 5.0
+
+pub fn rhythm_of(s: Style) -> Rhythm {
+    let out = Rhythm { casts: [], lasting: [], hits: s.hits }
+    for one in s.rhythm.split(" ") { if (try one.split_once(":")) is .Ok(cut) { out.casts.push((std.num.parse_u64(cut.before) ?? 0, (std.num.parse_f64(cut.after) ?? 0.0) / 10.0)) } }
+    for one in s.lasting.split(" ") { if one != "" { out.lasting.push(std.num.parse_u64(one) ?? 0) } }
+    out
+}
+
+pub fn plain(said: str) -> str {
+    let out = " ${said.lower()} "
+    for mark in [",", ".", ";", ":", "!", "?", "/", "(", ")", "-", "+", "\"", "\n"] { out = out.replace("$mark", " ") }
+    out
+}
+
+pub fn says(said: str, words: [str]) -> bool { words.any({ w => " $said".contains(" $w") }) }
+
+priv const NEGATORS: [str; 10] = ["no", "not", "non", "without", "avoid", "isn't", "don't", "never", "less", "hates"]
+priv const FILLERS: [str; 9] = ["a", "an", "any", "the", "too", "very", "want", "be", "being"]
+
+pub fn refuses(said: str, word: str) -> bool {
+    let at = " $said".find(" $word") catch { NotFound => return false }
+    let before = ["$w" for w in " $said"[..at].split_whitespace()]
+    let last = before.len()
+    last > 0 && (NEGATORS[..].any({ n => n == before[last - 1] }) || last > 1 && FILLERS[..].any({ f => f == before[last - 1] }) && NEGATORS[..].any({ n => n == before[last - 2] }))
+}
+
+priv fn wants(said: str, words: [str]) -> bool { words.any({ w => says(said, ["$w"][..]) && !refuses(said, "$w") }) }
+
+pub fn goal_of(said: str, level: u64) -> Goal {
+    let size = std.f64.pow(level.to_f64() / LAST_LEVEL, 2.2)
+    let g = Goal { hit: 1.0, life: LIFE, speed: 0.05, regen: 0.0, fight: FIGHT, floor: FLOOR * size, extra: [], most_skills: 5, is_cheap: false }
+    let is_most = wants(said, ["highest", "most ", "max", "as much"][..])
+    if wants(said, ["damage", "dps", "dmg", "nuke", "hits hard", "strong"][..]) { g.hit = 1.3; g.life = 0.4 }
+    if wants(said, ["glass", "one shot", "oneshot"][..]) { g.hit = 1.5; g.life = 0.2; g.floor *= 0.5 }
+    if wants(said, ["tank", "surviv", "ehp", "health", "hp", "defen", "durable", "sturdy", "don't die"][..]) { g.life = if is_most && !wants(said, ["damage", "dps"][..]) { 2.0 } else { 1.0 }; g.floor *= 1.8 }
+    if wants(said, ["mana", "sustain", "spam"][..]) { g.fight = 45.0 }
+    if wants(said, ["fast", "speed", "mobil", "walk", "run"][..]) { g.speed = 0.4 }
+    if wants(said, ["regen", "life steal", "lifesteal", "healing", "heals"][..]) && !wants(said, ["mana regen"][..]) { g.regen = 0.3 }
+    if wants(said, ["loot"][..]) { g.extra.push((LOOT, 0.006)); g.speed = 0.3 }
+    if wants(said, ["xp", "level up", "leveling", "levelling", "grind"][..]) { g.extra.push((XP, 0.008)) }
+    if wants(said, ["poison"][..]) { g.extra.push((POISON, 0.000_1)) }
+    if refuses(said, "rainbow") || wants(said, ["mono"][..]) { g.most_skills = 3 }
+    g.is_cheap = wants(said, ["cheap", "budget", "afford", "poor", "low cost", "beginner"][..])
+    g
+}
+
+pub fn outcome_of(k: Kit, f: Figures, r: Rhythm, fight: f64) -> Outcome {
+    let (burst, lasting, used, gained): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, f.gain)
+    for n in 0..k.spells.len() {
+        let rate: f64 = 0.0
+        for c in r.casts { if c.0 == k.spells[n].id { rate = c.1 } }
+        used += f.costs[n] * rate / k.mana
+        gained += k.spells[n].gain * rate
+        if k.spells[n].blows.is_empty() { continue }
+        if r.lasting.contains(k.spells[n].id) { lasting += f.hits[n] } else { burst += f.hits[n] * rate }
+    }
+    let have = gained + f.pool / fight + (if k.blood > 0.0 { 5_000.0 / k.blood / fight } else { 0.0 })
+    let kept = if used > 0.0 { (have / used).max(0.05).min(1.0) } else { 1.0 }
+    let spells = (burst + lasting) * kept
+    Outcome { damage: spells + (if r.hits { f.melee } else { 0.0 }), spells, used, gained, kept }
+}
+
+pub fn worth_of(g: Goal, f: Figures, o: Outcome, m: Vec<f64>) -> f64 {
+    let sum = g.hit * std.f64.ln(o.damage.max(1.0)) + g.life * std.f64.ln(f.effective.max(1.0))
+    sum -= 2.0 * std.f64.ln(g.floor / f.effective.max(1.0)).max(0.0)
+    sum += g.speed * m[SPD].min(ENOUGH_SPEED) / 100.0 - 0.02 * (SLOWEST - m[SPD]).max(0.0)
+    sum += g.regen * (f.regen + m[LS] / 3.0).max(0.0) / f.health * 10.0
+    sum -= 4.0 * (0.0 - f.regen).max(0.0) / f.health + 0.04 * (LEAST_MANA - f.gain).max(0.0)
+    for own in guards_of(m) { sum -= 0.25 * (0.0 - own).max(0.0) / f.health }
+    for own in g.extra { sum += m[own.0] * own.1 }
+    sum
+}
+
+pub fn typical(level: u64, element: u64, tiers: f64) -> Vec<(u64, f64)> {
+    let size = std.f64.pow(level.to_f64() / LAST_LEVEL, 2.2)
+    [(HP, 14_000.0 * size), (SD_PCT + ALL, 60.0), (MD_PCT + ALL, 60.0), (DAM_PCT + ALL, 20.0), (SD_RAW + ALL, 300.0 * size), (MD_RAW + ALL, 300.0 * size), (MR, 20.0), (MS, 10.0), (STR, 30.0), (STR + 1, 30.0), (STR + 2, 30.0), (STR + 3, 30.0), (STR + 4, 30.0), (STR + element, 50.0), (DAM_PCT + element + 1, 60.0), (TIER, tiers)]
+}

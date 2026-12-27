@@ -1,0 +1,347 @@
+namespace builds
+
+@derive(std.Json)
+pub struct Aim { @std.Json(rename: "type") pub kind: str = "", pub abil: u64 = 0, pub name: str = "", pub value: std.json.Value = .Null, @std.Json(rename: "mult") pub is_factor: bool = false }
+
+@derive(std.Json)
+pub struct Part { pub name: str = "", pub multipliers: Vec<f64> = [], pub power: Option<f64> = .None, pub hits: std.json.Value = .Null, pub use_str: bool = true, pub scaling: Option<str> = .None, pub use_atkspd: Option<bool> = .None, pub ignored_mults: Vec<str> = [], @std.Json(rename: "tick_rounding") pub is_ticking: bool = false }
+
+@derive(std.Json)
+pub struct Effect {
+    @std.Json(rename: "type") pub kind: str = ""
+    pub name: str = ""
+    pub base_spell: u64 = 0
+    pub target_part: Option<str> = .None
+    pub behavior: str = "merge"
+    pub cost: Option<f64> = .None
+    pub mana_gained: std.json.Value = .Null
+    pub display: Option<str> = .None
+    pub multipliers: Vec<f64> = []
+    pub power: Option<f64> = .None
+    pub hits: std.json.Value = .Null
+    pub ignored_mults: Vec<str> = []
+    @std.Json(rename: "tick_rounding") pub is_ticking: bool = false
+    pub parts: Vec<Part> = []
+    pub scaling: std.json.Value = .Null
+    pub use_atkspd: Option<bool> = .None
+    pub toggle: std.json.Value = .Null
+    pub bonuses: Vec<Aim> = []
+    pub slider: bool = false
+    pub slider_name: str = ""
+    pub slider_default: f64 = 0.0
+    pub inputs: Vec<Aim> = []
+    pub output: std.json.Value = .Null
+    pub max: std.json.Value = .Null
+    pub base: std.json.Value = .Null
+    pub round: Option<bool> = .None
+    pub positive: Option<bool> = .None
+    pub hits_cap: std.json.Value = .Null
+    pub aims: Vec<Aim> = []
+}
+
+@derive(std.Json)
+pub struct Spot { pub row: u64 = 0 }
+
+@derive(std.Json)
+pub struct Node {
+    pub id: u64 = 0
+    pub display_name: str = ""
+    pub class: str = ""
+    pub parents: Vec<u64> = []
+    pub dependencies: Vec<u64> = []
+    pub blockers: Vec<u64> = []
+    pub cost: u64 = 0
+    pub display: Spot = Spot {}
+    pub archetype: Option<str> = .None
+    pub archetype_req: u64 = 0
+    pub req_archetype: Option<str> = .None
+    pub base_abil: Option<u64> = .None
+    pub behavior: str = ""
+    pub prop_behavior: std.json.Value = .Null
+    pub properties: std.json.Value = .Null
+    pub effects: Vec<Effect> = []
+    pub is_major: bool = false
+}
+
+@derive(Copy)
+pub struct Blow { pub mult: [f64; 6], pub boost: [f64; 6], pub count: f64, pub is_spell: bool, pub is_fast: bool, pub is_boosted: bool }
+
+pub struct Spell { pub id: u64, pub name: str, pub shown: str, pub cost: Option<f64>, pub gain: f64, pub blows: Vec<Blow>, pub heal: f64 }
+
+pub struct Follow { pub from: Vec<(u64, f64)>, pub to: u64, pub most: f64, pub extra: f64, pub is_positive: bool }
+
+pub struct Kit { pub spells: Vec<Spell>, pub marks: Vec<(u64, f64)>, pub follows: Vec<Follow>, pub guard: f64, pub blood: f64, pub mana: f64 }
+
+priv struct Bundle { id: u64, props: Map<str, f64>, effects: Vec<(u64, u64)> }
+
+priv struct Works { bundles: Vec<Bundle>, sliders: Map<str, f64>, stats: Map<str, f64>, follows: Vec<Follow> }
+
+priv struct Draft { id: u64, name: str, cost: Option<f64>, gain: f64, shown: str, is_spell: bool, is_fast: bool, parts: Vec<Piecework>, caps: Vec<(str, str, f64)> }
+
+priv struct Piecework { name: str, is_spell: Option<bool>, is_fast: Option<bool>, mult: Vec<f64>, power: f64, hits: Vec<(str, f64)>, is_boosted: bool, ignored: Vec<str>, is_ticking: bool }
+
+priv const NO_LIMIT_F: f64 = 1.0e12
+priv const DEEPEST: u64 = 8
+
+pub fn settle(mut nodes: Vec<Node>) {
+    for a in mut nodes { for e in mut a.effects {
+        if e.output.is_array() { e.aims = std.json.decode<Vec<Aim>>(e.output.encode()) catch { std.json.Bad { .. } => [] } }
+        if e.output.is_object() { e.aims = [std.json.decode<Aim>(e.output.encode()) catch { std.json.Bad { .. } => Aim {} }] }
+    } }
+}
+
+priv fn prop_of(w: Works, id: u64, name: str) -> f64 {
+    for b in w.bundles { if b.id == id { return b.props.get_cloned(name) ?? 0.0 } }
+    0.0
+}
+
+priv fn amount(v: std.json.Value, w: Works) -> f64 {
+    if v.as_f64() is .Some(n) { return n }
+    let said = v.as_str() ?? return 0.0
+    let cut = said.split_once(".") catch { NotFound => return 0.0 }
+    prop_of(w, std.num.parse_u64(cut.before) ?? return 0.0, cut.after)
+}
+
+priv fn hits_in(v: std.json.Value, w: Works) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    if v is .Object { keys, values } { for n in 0..keys.len() { out.push((keys.get(n).clone(), amount(values.get(n), w))) } }
+    out
+}
+
+priv fn is_replaced(n: Node, prop: str) -> bool { n.behavior == "overwrite" || n.prop_behavior.as_str() == .Some("overwrite") || n.prop_behavior.get_view(prop) is .Some(how) && how.as_str() == .Some("overwrite") }
+
+priv fn bundled(nodes: Vec<Node>, order: Vec<u64>) -> Vec<Bundle> {
+    let out: Vec<Bundle> = []
+    for own in order {
+        let n: view Node = nodes[own]
+        let props: Map<str, f64> = Map.new()
+        if n.properties is .Object { keys, values } { for k in 0..keys.len() { props.insert(keys.get(k).clone(), values.get(k).as_f64() ?? 0.0) } }
+        let effects = [(own, e) for e in 0..n.effects.len()]
+        let .Some(base) = n.base_abil else { out.push(Bundle { id: n.id, props, effects }); continue }
+        let .Some(at) = out.find_index({ b => b.id == base }) else { continue }
+        for e in effects { out[at].effects.push(e) }
+        for name in props.keys() { out[at].props.insert(name.clone(), (if is_replaced(n, name) { 0.0 } else { out[at].props.get_cloned(name) ?? 0.0 }) + (props.get_cloned(name) ?? 0.0)) }
+    }
+    out
+}
+
+priv fn put_stat(mut w: Works, name: str, value: f64) {
+    let was = w.stats.get_cloned(name)
+    let is_single = name.ends_with(".Potion") || name.ends_with(".Vulnerability") || name.ends_with(".Mask")
+    w.stats.insert(name.clone(), if is_single { value.max(was ?? value) } else { (was ?? 0.0) + value })
+}
+
+priv fn put_prop(mut w: Works, aim: Aim, value: f64) {
+    let .Some(at) = w.bundles.find_index({ b => b.id == aim.abil }) else { return }
+    let was = w.bundles[at].props.get_cloned(aim.name) ?? 0.0
+    w.bundles[at].props.insert(aim.name.clone(), if aim.is_factor { was * value } else { was + value })
+}
+
+priv fn scaled(e: Effect, w: Works) -> f64 {
+    let sum = amount(e.base, w)
+    if e.slider { sum += (w.sliders.get_cloned(e.slider_name) ?? 0.0) * (if e.scaling.at_view(0) is .Some(v) { amount(v, w) } else { 0.0 }) }
+    for n in 0..e.inputs.len() { if e.inputs[n].kind == "prop" { sum += prop_of(w, e.inputs[n].abil, e.inputs[n].name) * (if e.scaling.at_view(n) is .Some(v) { amount(v, w) } else { 0.0 }) } }
+    if e.round ?? !e.slider { sum = (sum + 0.000_000_01).floor() }
+    if (e.positive ?? true) && !e.slider { sum = sum.max(0.0) }
+    let most = if e.max.is_null() { NO_LIMIT_F } else { amount(e.max, w) }
+    if most >= 0.0 { sum.min(most) } else { sum.max(most) }
+}
+
+priv fn follows(e: Effect) -> bool { e.inputs.any({ i => i.kind == "stat" }) }
+
+priv fn spread(mut w: Works, nodes: Vec<Node>, kind: str, names: Map<str, u64>) {
+    for b in 0..w.bundles.len() { for n in 0..w.bundles[b].effects.len() {
+        let at = w.bundles[b].effects[n]
+        let e: view Effect = nodes[at.0].effects[at.1]
+        if e.kind == "raw_stat" && !e.toggle.is_str() && (e.toggle.as_bool() ?? false) == false {
+            for aim in e.bonuses { if aim.kind == kind { let v = amount(aim.value, w); if kind == "prop" { put_prop(mut w, aim, v) } else { put_stat(mut w, aim.name, v) } } }
+        }
+        if e.kind != "stat_scaling" { continue }
+        if follows(e) {
+            if kind == "stat" { for aim in e.aims { if names.get_cloned(aim.name) is .Some(to) { w.follows.push(follow_of(e, to, names, w)) } } }
+            continue
+        }
+        let v = scaled(e, w)
+        for aim in e.aims { if aim.kind == kind { if kind == "prop" { put_prop(mut w, aim, v) } else { put_stat(mut w, aim.name, v) } } }
+    } }
+}
+
+priv fn follow_of(e: Effect, to: u64, names: Map<str, u64>, w: Works) -> Follow {
+    let out = Follow { from: [], to, most: if e.max.is_null() { NO_LIMIT_F } else { amount(e.max, w) }, extra: amount(e.base, w), is_positive: e.positive ?? true }
+    for n in 0..e.inputs.len() {
+        let factor = if e.scaling.at_view(n) is .Some(v) { amount(v, w) } else { 0.0 }
+        if e.inputs[n].kind == "prop" { out.extra += prop_of(w, e.inputs[n].abil, e.inputs[n].name) * factor } else if names.get_cloned(e.inputs[n].name) is .Some(at) { out.from.push((at, factor)) }
+    }
+    out
+}
+
+priv fn piece_of(p: Part, w: Works) -> Piecework { Piecework { name: p.name.clone(), is_spell: if p.scaling is .Some(how) { .Some(how == "spell") } else { .None }, is_fast: p.use_atkspd, mult: p.multipliers.clone(), power: p.power ?? 0.0, hits: hits_in(p.hits, w), is_boosted: p.use_str, ignored: p.ignored_mults.clone(), is_ticking: p.is_ticking } }
+
+priv fn cap(mut d: Draft, e: Effect, w: Works) {
+    if e.hits_cap is .Object { keys, values } { for n in 0..keys.len() { for own in hits_in(values.get(n), w) { d.caps.push((keys.get(n).clone(), own.0.clone(), own.1)) } } }
+}
+
+priv struct Recipe { id: u64, first: u64, bases: Vec<(u64, u64)>, changes: Vec<(u64, u64)> }
+
+priv fn recipes(nodes: Vec<Node>, all: Vec<(u64, u64)>) -> Vec<Recipe> {
+    let out: Vec<Recipe> = []
+    for at in 0..all.len() {
+        let e: view Effect = nodes[all[at].0].effects[all[at].1]
+        let is_base = e.kind == "replace_spell"
+        if !is_base && e.kind != "add_spell_prop" { continue }
+        let own = out.find_index({ r => r.id == e.base_spell }) ?? { out.push(Recipe { id: e.base_spell, first: at, bases: [], changes: [] }); out.len() - 1 }
+        if !is_base { out[own].changes.push(all[at]); continue }
+        if out[own].bases.is_empty() { out[own].first = at }
+        out[own].bases.push(all[at])
+    }
+    out.retain({ r => !r.bases.is_empty() })
+    out.sort_by { a, b => a.first.cmp(b.first) }
+    out
+}
+
+priv fn blended(was: f64, by: f64, is_new: bool) -> f64 { if is_new { by } else { was + by } }
+
+priv fn added_part(e: Effect, name: str, w: Works) -> Piecework {
+    Piecework { name: name.clone(), is_spell: if e.scaling.as_str() is .Some(how) { .Some(how == "spell") } else { .None }, is_fast: e.use_atkspd, mult: e.multipliers.clone(), power: e.power ?? 0.0, hits: hits_in(e.hits, w), is_boosted: true, ignored: e.ignored_mults.clone(), is_ticking: e.is_ticking }
+}
+
+priv fn tuned(p: Piecework, e: Effect, w: Works) -> Piecework {
+    let is_new = e.behavior == "overwrite"
+    let hits = p.hits.clone()
+    for hit in hits_in(e.hits, w) { if hits.find_index({ h => h.0 == hit.0 }) is .Some(at) { hits[at].1 = blended(hits[at].1, hit.1, is_new) } else { hits.push(hit.clone()) } }
+    let mult = [if n < e.multipliers.len() { blended(p.mult[n], e.multipliers[n], is_new) } else { p.mult[n] } for n in 0..p.mult.len()]
+    let ignored = p.ignored.clone()
+    ignored.append_move(e.ignored_mults.clone())
+    Piecework { name: p.name.clone(), is_spell: p.is_spell, is_fast: p.is_fast, mult, power: if e.power is .Some(by) { blended(p.power, by, is_new) } else { p.power }, hits, is_boosted: p.is_boosted, ignored, is_ticking: p.is_ticking }
+}
+
+priv fn parts_of(r: Recipe, nodes: Vec<Node>, w: Works) -> Vec<Piecework> {
+    let base = r.bases[r.bases.len() - 1]
+    let out = [piece_of(p, w) for p in nodes[base.0].effects[base.1].parts]
+    for at in r.changes {
+        let e: view Effect = nodes[at.0].effects[at.1]
+        let name: str = if e.target_part is .Some(aim) { aim.clone() } else { continue }
+        if out.find_index({ p => p.name == name }) is .Some(own) { out[own] = tuned(out[own], e, w) } else if e.behavior == "merge" { out.push(added_part(e, name, w)) }
+    }
+    out
+}
+
+priv fn drafted(r: Recipe, nodes: Vec<Node>, w: Works) -> Draft {
+    let out = Draft { id: r.id, name: "", cost: .None, gain: 0.0, shown: "", is_spell: true, is_fast: true, parts: parts_of(r, nodes, w), caps: [] }
+    for at in r.bases {
+        let e: view Effect = nodes[at.0].effects[at.1]
+        out.name = e.name.clone()
+        out.cost = if e.cost is .Some(_) { e.cost } else { out.cost }
+        out.is_fast = e.use_atkspd ?? out.is_fast
+        if e.scaling.as_str() is .Some(how) { out.is_spell = how == "spell" }
+    }
+    let dearer: f64 = 0.0
+    for at in r.changes {
+        dearer += nodes[at.0].effects[at.1].cost ?? 0.0
+        out.gain += amount(nodes[at.0].effects[at.1].mana_gained, w)
+    }
+    if out.cost is .Some(base) { out.cost = .Some(base + dearer) }
+    for list in [r.bases.clone(), r.changes.clone()] { for at in list {
+        if nodes[at.0].effects[at.1].display is .Some(shown) { out.shown = shown.clone() }
+        cap(mut out, nodes[at.0].effects[at.1], w)
+    } }
+    out
+}
+
+priv fn factors(stats: Map<str, f64>, kind: str) -> Vec<(str, f64)> { [("${name[kind.len()..]}", 1.0 + (stats.get_cloned(name) ?? 0.0) / 100.0) for name in stats.keys() if name.starts_with(kind)] }
+
+priv fn product(all: Vec<(str, f64)>, id: str) -> f64 {
+    let out: f64 = 1.0
+    for f in all { if !f.0.contains(":") || f.0.ends_with(":$id") { out *= f.1 } }
+    out
+}
+
+priv fn boosts_for(all: Vec<(str, f64)>, id: str, is_spell: bool, ignored: Vec<str>) -> [f64; 6] {
+    let (out, single): ([f64; 6], f64) = ([1.0; 6], 1.0)
+    for f in all {
+        if ignored.contains(f.0) || f.0.contains(":") && !f.0.ends_with(":$id") { continue }
+        if f.0 is "Potion" | "Strength" { single = single.max(f.1); continue }
+        let what = if (try f.0.split_once(";")) is .Ok(cut) { "${cut.after[0..1]}" } else { "" }
+        for n in 0..6u64 { if what == "" || what == "m" && !is_spell || what == COLUMNS[n] { out[n] *= f.1 } }
+    }
+    for n in 0..6u64 { out[n] *= single }
+    out
+}
+
+priv struct Sum { blows: Vec<Blow>, heal: f64 }
+
+priv fn unfold(d: Draft, name: str, depth: u64, times: f64, w: Works, damage: Vec<(str, f64)>, healing: Vec<(str, f64)>, mut out: Sum) {
+    if depth > DEEPEST { return }
+    let .Some(at) = d.parts.find_index({ p => p.name == name }) else { return }
+    let (p, id): (view Piecework, str) = (d.parts[at], "${d.id}.$name")
+    for hit in p.hits {
+        let count = hit.1
+        for c in d.caps { if c.0 == name && c.1 == hit.0 { count = count.min(c.2) } }
+        if p.is_ticking && count > 0.0 { count = 1.0 / ((20.0 / count).floor() * 0.05) }
+        unfold(d, hit.0, depth + 1, times * count, w, damage, healing, mut out)
+    }
+    if p.power > 0.0 { out.heal += p.power * times * product(healing, id) }
+    if p.mult.len() < 6 { return }
+    let is_spell = p.is_spell ?? d.is_spell
+    let own = Blow { mult: [0.0; 6], boost: boosts_for(damage, id, is_spell, p.ignored), count: times, is_spell, is_fast: p.is_fast ?? d.is_fast, is_boosted: p.is_boosted }
+    for n in 0..6u64 { own.mult[n] = p.mult[n] + (w.stats.get_cloned("${COLUMNS[n]}ConvBase:$id") ?? 0.0) }
+    out.blows.push(own)
+}
+
+pub fn kit_of(nodes: Vec<Node>, order: Vec<u64>, names: Map<str, u64>) -> Kit {
+    let w = Works { bundles: bundled(nodes, order), sliders: Map.new(), stats: Map.new(), follows: [] }
+    let all: Vec<(u64, u64)> = []
+    for b in w.bundles { for e in b.effects { all.push(e) } }
+    for at in all { let e: view Effect = nodes[at.0].effects[at.1]; if e.slider && e.behavior != "overwrite" { w.sliders.insert(e.slider_name.clone(), (w.sliders.get_cloned(e.slider_name) ?? 0.0) + e.slider_default) } }
+    spread(mut w, nodes, "prop", names)
+    spread(mut w, nodes, "stat", names)
+    let drafts = [drafted(r, nodes, w) for r in recipes(nodes, all)]
+    let (damage, healing) = (factors(w.stats, "damMult."), factors(w.stats, "healMult."))
+    let out = Kit { spells: [], marks: [], follows: w.follows.clone(), guard: 1.0, blood: w.stats.get_cloned("bloodPactCost") ?? 0.0, mana: product(factors(w.stats, "manaMult."), "") }
+    for f in factors(w.stats, "defMult.") { out.guard *= 2.0 - f.1 }
+    for name in w.stats.keys() { if names.get_cloned(name) is .Some(at) { out.marks.push((at, w.stats.get_cloned(name) ?? 0.0)) } }
+    for d in drafts {
+        let sum = Sum { blows: [], heal: 0.0 }
+        unfold(d, d.shown, 0, 1.0, w, damage, healing, mut sum)
+        out.spells.push(Spell { id: d.id, name: d.name.clone(), shown: d.shown.clone(), cost: d.cost, gain: d.gain, blows: sum.blows.clone(), heal: sum.heal })
+    }
+    out
+}
+
+// https://github.com/wynnbuilder/wynnbuilder.github.io/blob/master/js/damage_calc.js
+priv const PLAIN_HIT: str = "[{\"id\":999,\"effects\":[{\"type\":\"replace_spell\",\"name\":\"Melee\",\"base_spell\":0,\"scaling\":\"melee\",\"use_atkspd\":false,\"display\":\"@\",\"parts\":[{\"name\":\"@\",\"multipliers\":[100,0,0,0,0,0]}]}]},{\"id\":998}]"
+priv const THREE_BEAMS: str = "[{\"id\":999,\"effects\":[{\"type\":\"replace_spell\",\"name\":\"Melee\",\"base_spell\":0,\"scaling\":\"melee\",\"use_atkspd\":false,\"display\":\"Total\",\"parts\":[{\"name\":\"Single Beam\",\"multipliers\":[33,0,0,0,0,0]},{\"name\":\"Total\",\"hits\":{\"Single Beam\":3}}]}]},{\"id\":998}]"
+
+pub fn plain_hits(class: str) -> Vec<Node> {
+    let said = if class == "shaman" { THREE_BEAMS.clone() } else { PLAIN_HIT.replace("@", if class == "archer" { "Single Shot" } else { "Melee" }) }
+    std.json.decode<Vec<Node>>(said) catch { std.json.Bad { .. } => [] }
+}
+
+pub fn ordered_nodes(nodes: Vec<Node>, on: Vec<u64>, extras: Vec<u64>) -> Vec<u64> {
+    let (out, tree): (Vec<u64>, Vec<u64>) = ([0, 1], on.clone())
+    tree.sort_by { x, y => nodes[x].display.row.cmp(nodes[y].display.row) }
+    for n in tree { out.push(n) }
+    for n in extras { out.push(n) }
+    out
+}
+
+@derive(std.Json)
+priv struct Major { abilities: Vec<Node> = [] }
+
+pub fn major_nodes(wanted: Vec<str>, class: str, majors: [u8], on: Vec<u64>) -> Vec<Node> {
+    let out: Vec<Node> = []
+    let top = std.json.Cursor.new(majors)
+    while (top.next_field() catch { std.json.Bad { .. } => .None }) is .Some(f) {
+        let name = f.key_str() ?? continue
+        if !wanted.contains(name) { continue }
+        let own = std.json.decode_bytes<Major>(f.value.raw() catch { std.json.Bad { .. } => continue }) catch { std.json.Bad { .. } => continue }
+        for n in own.abilities {
+            if n.class.lower() != class && n.class != "Any" || !n.dependencies.all({ id => on.contains(id) }) { continue }
+            let one = n.clone()
+            one.display_name = name.clone()
+            one.is_major = true
+            out.push(move one)
+        }
+    }
+    out
+}

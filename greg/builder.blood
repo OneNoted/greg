@@ -1,0 +1,27 @@
+namespace greg
+
+@derive(std.Json)
+priv struct Wish { what: str, hash: str, items: Vec<str>, slot: str, class: str, name: str, by: Vec<str>, need: Vec<str>, min_level: u64, max_level: u64, level: u64, powders: str, count: u64, slots: Vec<str>, mythics: bool, wish: str, archetype: str, without: Vec<str> }
+
+@derive(std.Json)
+priv struct Told { said: str = "", why: str = "" }
+
+priv fn or_empty(o: Option<str>) -> str { if o is .Some(said) { said.clone() } else { "" } }
+
+priv fn hash_in(link: str) -> str {
+    let after = if (try link.split_once("#")) is .Ok(cut) { cut.after.clone() } else { "" }
+    let end = after.skip_bytes(0, { c => std.text.is_ascii_alnum(c) || c == '+' || c == '-' })
+    "${after[..end]}"
+}
+
+pub fn wynnbuilder(given: Input) -> str needs { World } fails { Trouble } {
+    let what = or_empty(given.what).trim().lower()
+    let hash = hash_in(or_empty(given.link))
+    if what == "read" && hash == "" { fail Trouble { why: "Give the whole WynnBuilder link, with everything after the #" } }
+    let wish = Wish { what, hash, items: given.items.clone(), slot: or_empty(given.slot), class: or_empty(given.class), name: or_empty(given.name), by: given.by.clone(), need: given.need.clone(), min_level: given.min_level ?? 0, max_level: given.max_level ?? 200, level: given.level ?? 0, powders: or_empty(given.powders), count: given.count ?? 8, slots: given.slots.clone(), mythics: given.mythics ?? false, wish: or_empty(given.wish), archetype: or_empty(given.archetype), without: given.without.clone() }
+    let reply = one(Call { to: "builds", body: std.json.encode(wish) })
+    if !reply.is_fine() { fail Trouble { why: "WynnBuilder's data can't be loaded just now" } }
+    let told = std.json.decode<Told>(reply.body) catch { std.json.Bad { .. } => fail Trouble { why: "The build could not be worked out" } }
+    if told.why != "" { fail Trouble { why: told.why.clone() } }
+    quiet(clipped(told.said, 14_000))
+}

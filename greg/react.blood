@@ -1,0 +1,55 @@
+namespace greg
+
+priv const FAR_BACK: u64 = 100
+priv const MOST_KINDS: u64 = 10
+
+pub fn face_of(said: str, known: Vec<Face>) -> str {
+    let name = said.trim_matches(":")
+    for f in known { if said.starts_with(":") && f.name == name || said.contains(":${f.id}>") { return "${f.name}:${f.id}" } }
+    said.clone()
+}
+
+priv fn pointed_at(j: Job, given: Input) -> Quoted needs { World } fails { Trouble } {
+    let here = "channels/${j.at}/messages"
+    let said = (given.to ?? "").trim().trim_matches("“”\"").lower()
+    if is_id(said) { return one(discord("GET", "$here/$said")).read<Quoted>()? }
+    if said is "" | "request" | "replied" {
+        let asked = one(discord("GET", "$here/${j.asked.message}")).read<Quoted>()?
+        if said != "replied" { return asked }
+        let to = asked.message_reference ?? fail Trouble { why: "The request replies to no message" }
+        return one(discord("GET", "$here/${to.message_id}")).read<Quoted>()?
+    }
+    let before = one(discord("GET", "$here?before=${j.asked.message}&limit=$FAR_BACK")).read<Vec<Quoted>>()?
+    if said == "above" && !before.is_empty() { return before[0].clone() }
+    for m in before { if m.content.lower().contains(said) { return m.clone() } }
+    for m in before { if m.author.shown().lower().contains(said) || m.author.username.lower().contains(said) { return m.clone() } }
+    let people = one(discord("GET", "guilds/${j.asked.server}/members/search?limit=5&query=${escaped(said)}")).read<Vec<Member>>() catch { Trouble { .. } => [] }
+    for m in before { if people.any({ p => p.user is .Some(u) && u.id == m.author.id }) { return m.clone() } }
+    fail Trouble { why: "No message among the last $FAR_BACK fits that. Use words from it, or its id from read_messages" }
+}
+
+priv fn about_message(m: Quoted) -> str { "the message of ${quiet(m.author.shown())}, “${quiet(clipped(m.content.replace("\n", " "), 100))}”" }
+
+pub fn react(j: Job, p: Place, given: Input) -> str needs { World } fails { Trouble } {
+    let emoji = face_of(said_of(given.emoji, "emoji", 60)?, p.server.emojis)
+    if !((given.to ?? "").trim() is "" | "request") && !p.server.reads(p.here, j.who()) { fail Trouble { why: "The asker can't read back in this channel, so only their own message can get a reaction" } }
+    let m = pointed_at(j, given)?
+    let reply = one(discord("PUT", "channels/${j.at}/messages/${m.id}/reactions/${escaped(emoji)}/@me"))
+    if !reply.is_fine() { fail Trouble { why: if reply.status == 400 { "Discord doesn't know that emoji" } else { reply.problem() } } }
+    "Done, $emoji is on ${about_message(m)}. If that was all they wanted, answer SILENT."
+}
+
+pub fn who_reacted(j: Job, p: Place, given: Input) -> str needs { World } fails { Trouble } {
+    if !p.server.reads(p.here, j.who()) { fail Trouble { why: "The asker can't read back in this channel" } }
+    let m = pointed_at(j, given)?
+    if m.reactions.is_empty() { return "Nobody reacted to ${about_message(m)}." }
+    let kinds = m.reactions.slice(0, std.num.min(m.reactions.len(), MOST_KINDS))
+    let faces = [if r.emoji.id is .Some(id) { "${r.emoji.name ?? "emoji"}:$id" } else { "${r.emoji.name ?? ""}" } for r in kinds]
+    let replies = World.send([discord("GET", "channels/${j.at}/messages/${m.id}/reactions/${escaped(f)}?limit=100") for f in faces])
+    let out: Vec<str> = []
+    for at in 0..replies.len() {
+        let people = replies[at].read<Vec<User>>() catch { Trouble { .. } => continue }
+        out.push("${kinds[at].emoji.name ?? "emoji"} ${kinds[at].count}: ${std.text.join([if u.id == j.me { "you" } else { quiet(u.shown()) } for u in people], ", ")}")
+    }
+    "On ${about_message(m)}:\n${std.text.join(out, "\n")}"
+}

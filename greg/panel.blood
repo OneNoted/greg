@@ -1,0 +1,336 @@
+namespace greg
+
+// https://docs.discord.com/developers/components/reference
+priv const VOID_PURPLE: u64 = 0x4b3590
+priv const ALARM_RED: u64 = 0xe0303f
+priv const GREY: u64 = 2
+priv const GREEN: u64 = 3
+priv const RED: u64 = 4
+priv const MOST_OPTIONS: u64 = 25
+
+pub struct Pick { pub value: str, pub label: str, pub about: str = "", pub chosen: bool = false }
+
+priv fn quoted(said: str) -> str { std.json.encode(said) }
+
+priv fn words(said: str) -> str { "{\"type\":10,\"content\":${quoted(said)}}" }
+
+priv fn line_between() -> str { "{\"type\":14}" }
+
+priv fn button(id: str, label: str, style: u64 = 2) -> str { "{\"type\":2,\"style\":$style,\"label\":${quoted(label)},\"custom_id\":${quoted(id)}}" }
+
+priv fn row(parts: Vec<str>) -> str { "{\"type\":1,\"components\":[${std.text.join(parts, ",")}]}" }
+
+priv fn beside(said: str, accessory: str) -> str { "{\"type\":9,\"components\":[${words(said)}],\"accessory\":$accessory}" }
+
+priv fn box(color: u64, parts: Vec<str>) -> str { "{\"type\":17,\"accent_color\":$color,\"components\":[${std.text.join(parts, ",")}]}" }
+
+priv fn option(o: Pick) -> str {
+    let about = if o.about == "" { "" } else { ",\"description\":${quoted(clipped(o.about, 95))}" }
+    "{\"value\":${quoted(o.value)},\"label\":${quoted(clipped(o.label, 95))}$about,\"default\":${o.chosen}}"
+}
+
+priv fn choices(options: Vec<Pick>) -> str {
+    let shown = [option(o) for o in options]
+    shown.truncate(MOST_OPTIONS)
+    std.text.join(shown, ",")
+}
+
+priv fn select(id: str, hint: str, options: Vec<Pick>, most: u64 = 1, least: u64 = 1) -> str {
+    let many = std.num.clamp(most, 1, std.num.min(options.len(), MOST_OPTIONS))
+    row(["{\"type\":3,\"custom_id\":${quoted(id)},\"placeholder\":${quoted(hint)},\"min_values\":$least,\"max_values\":$many,\"options\":[${choices(options)}]}"])
+}
+
+priv fn people(id: str, hint: str, chosen: Vec<str>, most: u64) -> str {
+    let defaults = if chosen.is_empty() { "" } else { ",\"default_values\":[${std.text.join(["{\"id\":${quoted(p)},\"type\":\"user\"}" for p in chosen], ",")}]" }
+    row(["{\"type\":5,\"custom_id\":${quoted(id)},\"placeholder\":${quoted(hint)},\"max_values\":$most$defaults}"])
+}
+
+priv fn asked_for(id: str, label: str, about: str, now: str, style: u64 = 1, most: u64 = 20) -> str {
+    let hint = if about == "" { "" } else { ",\"description\":${quoted(about)}" }
+    "{\"type\":18,\"label\":${quoted(label)}$hint,\"component\":{\"type\":4,\"custom_id\":${quoted(id)},\"style\":$style,\"max_length\":$most,\"value\":${quoted(now)}}}"
+}
+
+priv fn form(id: str, title: str, parts: Vec<str>) -> str { "{\"type\":9,\"data\":{\"custom_id\":${quoted(id)},\"title\":${quoted(title)},\"components\":[${std.text.join(parts, ",")}]}}" }
+
+pub fn decided(said: str) -> str { "[${box(VOID_PURPLE, [words(said)])}]" }
+
+pub fn approval_card(key: str, user: str, what: str) -> str {
+    let buttons = row([button("yes:$key", "Yes, do it", RED), button("no:$key", "No")])
+    "[${box(ALARM_RED, [words("<@$user>, shall I ${clipped(what, 1_900)}"), buttons])}]"
+}
+
+pub fn dollars(nano: u64) -> str {
+    let parts = nano / (CENT / 100)
+    let rest = "${parts % 10_000}"
+    "$$${parts / 10_000}.${"0".repeat(4 - rest.len())}$rest"
+}
+
+priv fn cents(n: u64) -> str {
+    let rest = "${n % 100}"
+    "${n / 100}.${"0".repeat(2 - rest.len())}$rest"
+}
+
+priv fn bar(spent: u64, most: u64) -> str {
+    let full = std.num.min(if most == 0 { 0 } else { (spent * 10 + most - 1) / most }, 10)
+    "${"▰".repeat(full)}${"▱".repeat(10 - full)}"
+}
+
+priv fn money(what: str, spent: u64, most: u64) -> str { "${bar(spent, most)} **${dollars(spent)}** of $$${cents(most / CENT)} $what" }
+
+priv fn voices(now: str) -> Vec<Pick> {
+    let all: Vec<Pick> = [
+        Pick { value: "greg", label: "Greg", about: "A normal, funny person", chosen: now == "greg" },
+        Pick { value: "santa", label: "Santa", about: "HO HO HO, and you are on the naughty list", chosen: now == "santa" },
+        Pick { value: "plain", label: "Plain", about: "No act, just answers", chosen: now == "plain" },
+    ]
+    if !is_known_voice(now) { all.push(Pick { value: "kept", label: "Your own", about: now.clone(), chosen: true }) }
+    all.push(Pick { value: "own", label: "Write a voice…", about: "Describe how I should talk" })
+    all
+}
+
+priv fn brains(s: Settings) -> Vec<Pick> needs { Store } fails { Broken } {
+    let known = providers()?
+    [Pick { value: m.name.clone(), label: (m.name.split_once("/") ?? std.text.Pair { before: "", after: m.name.clone() }).after, about: "Holds back ${dollars(worst_case(s, m))} for one question", chosen: m.name == s.model } for m in models() if known.contains(m.provider())]
+}
+
+priv fn switched(on: bool, name: str, said: str) -> str {
+    beside(said, if on { button("g:$name:off", "Turn off") } else { button("g:$name:on", "Turn on", GREEN) })
+}
+
+priv fn roles(id: str, hint: str, chosen: Vec<str>) -> str {
+    let defaults = if chosen.is_empty() { "" } else { ",\"default_values\":[${std.text.join(["{\"id\":${quoted(r)},\"type\":\"role\"}" for r in chosen], ",")}]" }
+    row(["{\"type\":6,\"custom_id\":${quoted(id)},\"placeholder\":${quoted(hint)},\"min_values\":0,\"max_values\":10$defaults}"])
+}
+
+pub fn home(server: Option<Server>, note: str, now: u64) -> str needs { Store } fails { Broken, Unknown } {
+    let s = settings()?
+    let day = now - now % DAY_MS
+    let answered = number("SELECT count(*) FROM asks WHERE at >= ? AND state = 'done'", [int(day)])?
+    let refused = number("SELECT count(*) FROM asks WHERE at >= ? AND state IN ('refused', 'tricked')", [int(day)])?
+    let most = if (try model_named(s.model)) is .Ok(m) { worst_case(s, m) } else { 0 }
+    let parts: Vec<str> = [words("## Greg${if s.paused { " is paused" } else { "" }}\n$answered answers today, $refused refused\n${money("today", spent_since(day)?, s.day_cents * CENT)}\n${money("this month", spent_since(month_start(now))?, s.month_cents * CENT)}")]
+    if note != "" { parts.push(words(note)) }
+    if most > s.user_day_cents * CENT || most > s.day_cents * CENT { parts.push(words("⚠️ For one question I hold back ${dollars(most)}, more than a budget allows, so I would refuse all of them. Raise the budgets or pick a cheaper model.")) }
+    if most == 0 { parts.push(words("⚠️ I don't know the model `${s.model}` any more. Pick another one below.")) }
+    parts.push(line_between())
+    if server is .Some(here) {
+        let name = quiet(here.name)
+        if allowed_in(here.id)? is .Some(_) {
+            parts.push(beside("**$name**\nI answer here.", button("g:server:off", "Stop", RED)))
+            parts.push(row([button("g:here", "This server"), button("g:channel", "This channel"), button("g:contexts", "What I know")]))
+        } else { parts.push(beside("**$name**\nI ignore everyone here.", button("g:server:on", "Answer here", GREEN))) }
+    } else { parts.push(words("Open me in a server to choose what I do there.")) }
+    parts.push(line_between())
+    parts.push(select("g:model", "Model", brains(s)?))
+    parts.push(select("g:thinking", "Thinking", [
+        Pick { value: "low", label: "Thinks a little", about: "Fastest", chosen: s.thinking == "low" },
+        Pick { value: "medium", label: "Thinks", about: "About a second slower, follows more", chosen: s.thinking == "medium" },
+        Pick { value: "high", label: "Thinks hard", about: "Slowest, and costs more", chosen: s.thinking == "high" },
+    ]))
+    parts.push(select("g:voice", "Voice", voices(s.persona)))
+    parts.push(row([button("g:usage", "Usage"), button("g:money", "Budgets"), button("g:limits", "Limits"), button("g:people", "People"), button("g:servers", "Servers")]))
+    parts.push(row([button("g:minds", "Memories"), button("u:home", "About you"), if s.paused { button("g:pause:off", "Resume", GREEN) } else { button("g:pause:on", "Pause", RED) }]))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn here_page(server: str, name: str, others: Vec<Guild>, note: str) -> str needs { Store } fails { Broken } {
+    let parts: Vec<str> = [words("## ${quiet(name)}")]
+    if note != "" { parts.push(words(note)) }
+    let allowed = allowed_in(server)? ?? Allowed { moderation: false, scripts: false }
+    parts.push(switched(allowed.moderation, "moderation", "**Moderation** is ${if allowed.moderation { "on" } else { "off" }}\nModerators may ask for time-outs, kicks, bans and deletions. Each needs a button."))
+    parts.push(switched(allowed.scripts, "scripts", "**Scripts** are ${if allowed.scripts { "on" } else { "off" }}\nI may run small programs to work something out."))
+    parts.push(words("**What I may read.** Pick roles, and I only read channels that one of them can open, whoever asks, and never the audit log. Empty means everything the asker can read."))
+    parts.push(roles("g:bounds", "Everything the asker can read", bounds_of(server)?))
+    if !others.is_empty() {
+        let links = linked(server)?
+        let said = "**Look into other servers.** Whoever asks here may also search the ones you pick. It does not work the other way round."
+        parts.push(if links.is_empty() { words(said) } else { beside(said, button("g:reach", "How far?")) })
+        parts.push(select("g:look", "None", [Pick { value: g.id.clone(), label: g.name.clone(), chosen: links.contains(g.id) } for g in others], MOST_OPTIONS, 0))
+    }
+    parts.push(row([button("g:home", "Back")]))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn channel_page(channel: str, note: str) -> str needs { Store } fails { Broken } {
+    let parts: Vec<str> = [words("## <#$channel>")]
+    if note != "" { parts.push(words(note)) }
+    let slow = Store.rows("SELECT most, minutes FROM slow WHERE channel = ?", [text(channel)])?
+    let now = if slow.is_empty() { "is off" } else { "is on: ${slow[0].count(0)} per person in ${slow[0].count(1)} minutes" }
+    parts.push(beside("**Slow mode** $now\nHow many questions each person may ask me in this channel. Admins are exempt.", button("g:slow", "Change")))
+    parts.push(beside("**Flush my brain**\nI forget everything said in this channel before now, and what I just looked up. Saved facts and personal voices stay, see Memories.", button("g:fresh", "Flush")))
+    parts.push(row([button("g:home", "Back")]))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn slow_form(channel: str) -> str needs { Store } fails { Broken } {
+    let slow = Store.rows("SELECT most, minutes FROM slow WHERE channel = ?", [text(channel)])?
+    form("g:slow", "Slow mode in this channel", [
+        asked_for("most", "Questions per person", "0 turns it off", if slow.is_empty() { "3" } else { "${slow[0].count(0)}" }),
+        asked_for("minutes", "In how many minutes", "1 to 1440, which is a day", if slow.is_empty() { "10" } else { "${slow[0].count(1)}" }),
+    ])
+}
+
+pub fn minds_page(note: str) -> str needs { Store } fails { Broken } {
+    let souls = Store.rows("SELECT user, soul, at, coalesce((SELECT name FROM asks WHERE asks.user = souls.user ORDER BY n DESC LIMIT 1), user) FROM souls ORDER BY at DESC LIMIT 25", [])?
+    let parts: Vec<str> = [words("## What I remember about people\nPick somebody to see it and to reset it.")]
+    if note != "" { parts.push(words(note)) }
+    parts.push(people("g:mind", "Open somebody's memory…", [], 1))
+    parts.push(words("**Personal voices**, how people told me to talk to them. Each counts only for that person, in every server.\n${if souls.is_empty() { "Nobody has one." } else { clipped(std.text.join(["- <@${r.text(0)}>, <t:${r.count(2) / 1_000}:d>: ${quiet(clipped(r.text(1).replace("\n", " "), 220))}" for r in souls], "\n"), 3_000) }}"))
+    if !souls.is_empty() { parts.push(select("g:minds:drop", "Back to the normal voice for…", [Pick { value: r.text(0), label: r.text(3), about: r.text(1).replace("\n", " ") } for r in souls], MOST_OPTIONS)) }
+    parts.push(row([button("g:home", "Back")]))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn mind_page(server: str, user: str, open: Vec<str>, note: str, sure: Sure) -> str needs { Store } fails { Broken } {
+    let (facts, soul) = (facts_about(server, user, open, MOST_OPTIONS)?, soul_of(user)?)
+    let here = "server = ? AND channel IN (SELECT value FROM json_each(?))"
+    let all = number("SELECT count(*) FROM memories WHERE about = ? AND $here", [text(user), text(server), text(std.json.encode(open))])?
+    let talks = number("SELECT count(*) FROM asks JOIN talks ON talks.rowid = asks.n WHERE asks.user = ? AND $here", [text(user), text(server), text(std.json.encode(open))])?
+    let parts: Vec<str> = [words("## What I remember about <@$user>\nOnly what comes from this server and channels you can open. There may be more elsewhere, and forgetting everything clears that too.")]
+    if note != "" { parts.push(words(note)) }
+    let voice = "**Their voice**\n${if soul == "" { "None, I talk to them like to everybody." } else { quiet(soul) }}"
+    parts.push(if soul == "" { words(voice) } else { beside(voice, button("g:mind:soul:$user", "Back to normal")) })
+    let more = all.saturating_sub(facts.len())
+    parts.push(words("**Facts**\n${if facts.is_empty() { "None." } else { clipped(std.text.join(["- ${quiet(f.fact)} (<t:${f.at / 1_000}:d>)" for f in facts], "\n"), 2_000) }}${if more == 0 { "" } else { "\n$more older ones." }}"))
+    if !facts.is_empty() { parts.push(select("g:mind:fact:$user", "Forget a fact…", [Pick { value: "${f.n}", label: f.fact.clone() } for f in facts], MOST_OPTIONS)) }
+    parts.push(words("**Talks** $talks here that I can look back at.${if wants_no_pings(user)? { "\n**Pings** They don't want any from me." } else { "" }}"))
+    parts.push(row(match sure { .Asked => [button("g:mind:clear:yes:$user", "Yes, forget them everywhere", RED), button("g:mind:$user", "No")], .No => [button("g:mind:clear:$user", "Forget everything about them", RED), button("g:minds", "Back")] }))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn servers_page(names: Map<str, str>, note: str) -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT id FROM servers ORDER BY at", [])?
+    let parts: Vec<str> = [words("## Servers\nI may join any server, but I answer only in these.")]
+    if note != "" { parts.push(words(note)) }
+    let options: Vec<Pick> = []
+    let list: Vec<str> = []
+    for r in rows {
+        let name = quiet(names.get_cloned(r.text(0)) ?? "a server I'm not in")
+        list.push("- $name `${r.text(0)}`")
+        options.push(Pick { value: r.text(0), label: name, about: r.text(0) })
+    }
+    parts.push(words(if list.is_empty() { "None yet." } else { clipped(std.text.join(list, "\n"), 2_500) }))
+    if !options.is_empty() { parts.push(select("g:drop", "Stop answering in…", options)) }
+    parts.push(row([button("g:add", "Add by id"), button("g:home", "Back")]))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn contexts_page(server: str, note: str) -> str needs { Store } fails { Broken } {
+    let pages = contexts_of(server)?
+    let parts: Vec<str> = [words("## What I know about this server\nEverybody who talks to me here can get answers from these pages, and nobody in another server. A page is a text, or a link to a Discord post that I read again every hour. What I read from a private channel is only used where everybody can open that channel.")]
+    if note != "" { parts.push(words(note)) }
+    if ranks_for(server)? != "" { parts.push(words("**Ranks** come from the Sequoia backend by themselves.")) }
+    let list = ["- **${quiet(c.name)}**, ${c.body.len()} characters${if c.source == "" { "" } else { ", from ${c.source}" }}" for c in pages]
+    parts.push(words(if list.is_empty() { "No pages yet." } else { clipped(std.text.join(list, "\n"), 2_800) }))
+    if !pages.is_empty() {
+        let options = [Pick { value: "${c.n}", label: c.name.clone() } for c in pages]
+        parts.push(select("g:context:edit", "Change a page…", options))
+        parts.push(select("g:context:drop", "Remove a page…", options))
+    }
+    parts.push(row([button("g:context:new", "Add a page", GREEN), button("g:home", "Back")]))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn reach_page(server: str, note: str) -> str needs { Store, World } fails { Broken } {
+    let parts: Vec<str> = [words("## How far I look into other servers\nEverybody who sees a channel here hears what I say in it. So pick whose view of the other server is fine for all of them. The asker has to be able to open a channel as well.")]
+    if note != "" { parts.push(words(note)) }
+    for other in linked(server)? {
+        let replies = World.send(looks(other))
+        if replies.len() < 3 { continue }
+        let s = server_of(replies[0], replies[1], replies[2]) catch { Trouble { .. } => continue, Broken { why } => fail Broken { why } }
+        let now = reach_of(server, other)?
+        let options: Vec<Pick> = [Pick { value: "all", label: "Only what everybody there sees", chosen: now == "" }]
+        let known = [r.clone() for r in s.roles if r.id != s.id && !r.managed && r.members > 0]
+        known.sort_by { a, b => if a.id == now { .Less } else if b.id == now { .Greater } else { b.members.cmp(a.members) } }
+        for r in known { if options.len() < MOST_OPTIONS { options.push(Pick { value: r.id.clone(), label: r.name.clone(), about: "${r.members} people", chosen: r.id == now }) } }
+        parts.push(words("**${quiet(s.name)}**, what this role can open"))
+        parts.push(select("g:reach:$other", "Role", options))
+    }
+    parts.push(row([button("g:here", "Back")]))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn context_form(c: Option<Context>) -> str {
+    let (n, name, body): (u64, str, str) = if c is .Some(page) { (page.n, page.name.clone(), if page.source == "" { page.body.clone() } else { page.source.clone() }) } else { (0, "", "") }
+    form("g:context:save:$n", if n == 0 { "Add a page" } else { "Change a page" }, [
+        asked_for("name", "Name", "Such as Ranks, Rules or Who does what", name, 1, LONGEST_NAME),
+        asked_for("text", "Text, or a link to a Discord post", "Everybody in this server can get this out of me", clipped(body, 3_900), 2, 4_000),
+    ])
+}
+
+pub fn people_page(note: str, now: u64) -> str needs { Store } fails { Broken } {
+    let s = settings()?
+    let admins = [r.text(0) for r in Store.rows("SELECT id FROM admins ORDER BY at LIMIT 25", [])?]
+    let blocked = Store.rows("SELECT id, until, why FROM blocked WHERE until > ? ORDER BY until LIMIT 25", [int(now)])?
+    let parts: Vec<str> = [words("## People")]
+    if note != "" { parts.push(words(note)) }
+    parts.push(words("**Admins** may change everything here. The owner of the bot always is one."))
+    parts.push(people("g:admins", "Admins", admins, 25))
+    parts.push(words("**Ignored**\n${if blocked.is_empty() { "Nobody." } else { std.text.join(["- <@${r.text(0)}> until <t:${r.count(1) / 1_000}:f>, ${quiet(r.text(2))}" for r in blocked], "\n") }}"))
+    parts.push(people("g:block", "Ignore somebody…", [], 1))
+    if !blocked.is_empty() { parts.push(select("g:unblock", "Listen again to…", [Pick { value: r.text(0), label: r.text(0), about: r.text(2) } for r in blocked])) }
+    parts.push(words("**Guard.** Clef judges every request before I see it."))
+    parts.push(select("g:guard", "How strict", [
+        Pick { value: "90", label: "Relaxed", about: "Refuses only what is clearly bad", chosen: s.guard_percent > 85 },
+        Pick { value: "80", label: "Normal", chosen: s.guard_percent > 70 && s.guard_percent <= 85 },
+        Pick { value: "60", label: "Strict", about: "Refuses when in doubt", chosen: s.guard_percent <= 70 },
+    ]))
+    parts.push(row([button("g:home", "Back")]))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+priv const LAST_TALKS: u64 = 12
+
+pub enum Sure { No, Asked }
+
+pub fn memory_page(server: str, user: str, open: Vec<str>, note: str, sure: Sure) -> str needs { Store } fails { Broken } {
+    let is_boss = is_admin(user)?
+    let (facts, talks, soul) = (facts_about(server, user, open, MOST_OPTIONS)?, last_talks(server, user, open, LAST_TALKS)?, soul_of(user)?)
+    let parts: Vec<str> = [words("## What I remember about you here\nOnly you see this page.")]
+    if note != "" { parts.push(words(note)) }
+    parts.push(words("**Facts**\n${if facts.is_empty() { "None. Tell me something with \"@Greg remember that…\"." } else { clipped(std.text.join(["- ${quiet(f.fact)} (<t:${f.at / 1_000}:d>)" for f in facts], "\n"), 1_200) }}"))
+    if !facts.is_empty() { parts.push(select("u:forget", "Forget a fact…", [Pick { value: "${f.n}", label: f.fact.clone() } for f in facts], MOST_OPTIONS)) }
+    let voice = "**Your SOUL.md**, how I talk to you in every server\n${if soul == "" { "Empty. Tell me, like \"@Greg from now on talk to me like a pirate\"." } else { soul }}"
+    parts.push(if soul == "" { words(voice) } else { beside(voice, button("u:soul", "Back to normal")) })
+    parts.push(words("**Our last talks**\n${if talks.is_empty() { "None." } else { clipped(std.text.join(["- <t:${t.at / 1_000}:f> in <#${t.channel}>: ${quiet(clipped(t.question.replace("\n", " "), 70))}" for t in talks], "\n"), 1_400) }}"))
+    if !talks.is_empty() { parts.push(select("u:talk", "Forget a talk…", [Pick { value: t.user.clone(), label: t.question.replace("\n", " "), about: t.answer.replace("\n", " ") } for t in talks], MOST_OPTIONS)) }
+    if is_boss {
+        let shared = facts_about(server, EVERYONE, open, MOST_OPTIONS)?
+        parts.push(line_between())
+        parts.push(words("**About this server**, for admins only\n${if shared.is_empty() { "No facts yet." } else { clipped(std.text.join(["- ${quiet(f.fact)}" for f in shared], "\n"), 900) }}"))
+        if !shared.is_empty() { parts.push(select("u:shared", "Forget a fact about the server…", [Pick { value: "${f.n}", label: f.fact.clone() } for f in shared], MOST_OPTIONS)) }
+    }
+    let buttons: Vec<str> = match sure { .Asked => [button("u:clear:yes", "Yes, forget it all", RED), button("u:home", "No")], .No => [button("u:clear", "Forget everything about me", RED)] }
+    if is_boss { buttons.push(button("g:home", "Back")) }
+    parts.push(row(buttons))
+    "[${box(VOID_PURPLE, parts)}]"
+}
+
+pub fn money_form(s: Settings) -> str {
+    form("g:money", "Budgets in US dollars", [
+        asked_for("day_cents", "Per day", "For everyone together", cents(s.day_cents)),
+        asked_for("month_cents", "Per month", "For everyone together", cents(s.month_cents)),
+        asked_for("user_day_cents", "Per person and day", "", cents(s.user_day_cents)),
+    ])
+}
+
+pub fn limits_form(s: Settings) -> str {
+    form("g:limits", "Limits", [
+        asked_for("user_minute", "Questions per person and minute", "1 to 600", "${s.user_minute}"),
+        asked_for("user_day", "Questions per person and day", "1 to 5000", "${s.user_day}"),
+        asked_for("web", "Web look-ups per question", "0 to 30. Each costs a few cents at most", "${s.web}"),
+        asked_for("context", "Context window per question", "In thousand tokens, 12 to 100. Above that Haiku costs five times as much", "${s.context}"),
+        asked_for("keep_days", "Days I keep talks", "1 to 60", "${s.keep_days}"),
+    ])
+}
+
+pub fn voice_form(s: Settings) -> str {
+    form("g:voice", "Write a voice", [asked_for("persona", "How should I talk?", "The facts stay right, whatever you write", if is_known_voice(s.persona) { "" } else { s.persona.clone() }, 2, 300)])
+}
+
+pub fn server_form() -> str { form("g:add", "Add a server", [asked_for("id", "Server id", "Right-click a server and choose Copy Server ID", "")]) }
+
+pub fn block_form(user: str) -> str {
+    let options = choices([Pick { value: "60", label: "An hour", chosen: true }, Pick { value: "1440", label: "A day" }, Pick { value: "10080", label: "A week" }, Pick { value: "5256000", label: "Ten years" }])
+    form("g:block:$user", "Ignore somebody", ["{\"type\":18,\"label\":\"For how long?\",\"component\":{\"type\":3,\"custom_id\":\"minutes\",\"options\":[$options]}}"])
+}

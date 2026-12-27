@@ -1,0 +1,149 @@
+namespace builds
+
+priv const SPEEDS: [str; 7] = ["SUPER_SLOW", "VERY_SLOW", "SLOW", "NORMAL", "FAST", "VERY_FAST", "SUPER_FAST"]
+priv const RATES: [f64; 7] = [0.51, 0.83, 1.5, 2.05, 2.5, 3.1, 4.3]
+priv const SKILL_POWER: [f64; 5] = [1.0, 1.0, 1.0, 0.867, 0.951]
+priv const MOST_CHEAPER: f64 = 0.5
+// https://github.com/wynnbuilder/wynnbuilder.github.io/blob/master/js/powders.js
+priv const POWDERS: [[(f64, f64, f64, f64, f64); 7]; 5] = [
+    [(4.0, 5.0, 17.0, 2.0, 1.0), (6.0, 7.0, 21.0, 5.0, 2.0), (7.0, 9.0, 25.0, 9.0, 3.0), (8.0, 9.0, 31.0, 14.0, 4.0), (9.0, 11.0, 38.0, 22.0, 7.0), (11.0, 12.0, 46.0, 29.0, 7.0), (12.0, 14.0, 52.0, 37.0, 12.0)],
+    [(1.0, 8.0, 9.0, 2.0, 1.0), (1.0, 12.0, 11.0, 4.0, 1.0), (2.0, 14.0, 13.0, 8.0, 2.0), (2.0, 15.0, 17.0, 13.0, 3.0), (3.0, 17.0, 22.0, 20.0, 5.0), (4.0, 19.0, 28.0, 28.0, 6.0), (5.0, 21.0, 32.0, 36.0, 11.0)],
+    [(3.0, 4.0, 13.0, 3.0, 1.0), (5.0, 6.0, 15.0, 6.0, 1.0), (6.0, 8.0, 17.0, 11.0, 3.0), (7.0, 8.0, 21.0, 16.0, 4.0), (8.0, 10.0, 26.0, 23.0, 6.0), (10.0, 13.0, 32.0, 32.0, 10.0), (11.0, 15.0, 38.0, 40.0, 15.0)],
+    [(2.0, 5.0, 14.0, 3.0, 1.0), (4.0, 7.0, 16.0, 6.0, 1.0), (5.0, 9.0, 19.0, 10.0, 2.0), (6.0, 9.0, 24.0, 15.0, 3.0), (7.0, 11.0, 30.0, 22.0, 5.0), (9.0, 14.0, 37.0, 31.0, 9.0), (10.0, 16.0, 44.0, 39.0, 14.0)],
+    [(2.0, 6.0, 11.0, 3.0, 1.0), (3.0, 9.0, 14.0, 6.0, 2.0), (4.0, 11.0, 17.0, 10.0, 3.0), (5.0, 11.0, 22.0, 16.0, 5.0), (7.0, 12.0, 28.0, 23.0, 7.0), (8.0, 15.0, 35.0, 30.0, 8.0), (9.0, 17.0, 42.0, 38.0, 13.0)],
+]
+priv const POWDER_HEALTH: [f64; 7] = [5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 75.0]
+
+@derive(Copy)
+pub struct Weapon { pub hits: [(f64, f64); 6], pub speed: u64, pub guard: f64 }
+
+@derive(Copy)
+priv struct Power { pct: [f64; 6], raw: [f64; 6], any: f64, rainbow: f64 }
+
+pub struct Figures { pub hits: Vec<f64>, pub costs: Vec<f64>, pub melee: f64, pub health: f64, pub effective: f64, pub regen: f64, pub gain: f64, pub pool: f64 }
+
+pub fn percent_of(points: f64) -> f64 {
+    let p = points.max(0.0).min(150.0)
+    0.9908 / (1.0 - 0.9908) * (1.0 - std.f64.pow(0.9908, p)) / 100.0
+}
+
+priv fn guard_of(kind: str) -> f64 { match kind { "relik" => 0.6, "bow" => 0.7, "wand" => 0.8, _ => 1.0 } }
+
+pub fn weapon_of(g: Gear, powders: Vec<u64>, tiers: u64) -> Weapon {
+    let out = Weapon { hits: g.hits, speed: SPEEDS[..].find_index({ s => s == g.speed }) ?? 3, guard: guard_of(g.kind) }
+    let order: Vec<u64> = []
+    for p in powders { if !order.contains(p / tiers) { order.push(p / tiers) } }
+    for element in order {
+        let (share, low, high): (f64, f64, f64) = (0.0, 0.0, 0.0)
+        for p in powders { if p / tiers == element { let own = POWDERS[element][p % tiers]; low += own.0; high += own.1; share += own.2 / 100.0 } }
+        let (from_low, from_high) = (out.hits[0].0 * share.min(1.0), out.hits[0].1 * share.min(1.0))
+        out.hits[0] = (out.hits[0].0 - from_low, out.hits[0].1 - from_high)
+        out.hits[element + 1] = (out.hits[element + 1].0 + from_low + low, out.hits[element + 1].1 + from_high + high)
+    }
+    out
+}
+
+pub const POWDER_LEVELS: [u64; 7] = [1, 5, 15, 25, 40, 55, 70]
+
+pub fn best_tier(level: u64, tiers: u64) -> u64 {
+    let out: u64 = 0
+    for n in 0..std.num.min(tiers, POWDER_LEVELS.len()) { if level >= POWDER_LEVELS[n] { out = n } }
+    out
+}
+
+pub fn same_powders(element: u64, count: u64, level: u64, tiers: u64) -> Vec<u64> { [element * tiers + best_tier(level, tiers) for _ in 0..count] }
+
+pub fn powder_health(tier: u64) -> f64 { POWDER_HEALTH[tier] }
+
+pub fn armour_marks(powders: Vec<u64>, tiers: u64) -> Vec<(u64, f64)> {
+    let out: Vec<(u64, f64)> = []
+    for p in powders {
+        let own = POWDERS[p / tiers][p % tiers]
+        out.push((HP, POWDER_HEALTH[p % tiers]))
+        out.push((E_DEF + p / tiers, own.3))
+        out.push((E_DEF + (p / tiers + 4) % 5, 0.0 - own.4))
+    }
+    out
+}
+
+pub fn guards_of(m: Vec<f64>) -> [f64; 5] {
+    let out: [f64; 5] = [0.0; 5]
+    for e in 0..5u64 { out[e] = m[E_DEF + e] + m[E_DEF + e].abs() * (m[E_DEF_PCT + e] + m[R_DEF_PCT]) / 100.0 }
+    out
+}
+
+priv fn power_of(m: Vec<f64>, is_spell: bool) -> Power {
+    let (pct, raw) = if is_spell { (SD_PCT, SD_RAW) } else { (MD_PCT, MD_RAW) }
+    let out = Power { pct: [1.0 + (m[pct + ALL] + m[DAM_PCT + ALL]) / 100.0; 6], raw: [0.0; 6], any: m[raw + ALL] + m[DAM_RAW + ALL], rainbow: m[raw + RAINBOW] + m[DAM_RAW + RAINBOW] }
+    for n in 0..6u64 {
+        out.pct[n] += (m[pct + n] + m[DAM_PCT + n]) / 100.0
+        if n > 0 { out.pct[n] += (m[pct + RAINBOW] + m[DAM_PCT + RAINBOW]) / 100.0 + percent_of(m[STR + n - 1]) * SKILL_POWER[n - 1] }
+        out.raw[n] = m[raw + n] + m[DAM_RAW + n]
+    }
+    out
+}
+
+priv fn strike(b: Blow, w: Weapon, m: Vec<f64>, power: Power) -> f64 {
+    let (own, is_there, convert, sum): ([f64; 6], [bool; 6], f64, f64) = ([0.0; 6], [false; 6], 0.0, 0.0)
+    let share: [[f64; 6]; 2] = [[0.0; 6]; 2]
+    let (all, elements): ([f64; 2], [f64; 2]) = ([0.0; 2], [0.0; 2])
+    let rate = if b.is_fast { RATES[w.speed] } else { 1.0 }
+    for n in 0..6u64 {
+        own[n] = (b.mult[n] + m[CONV + n]) / 100.0
+        is_there[n] = n > 0 && own[n] > 0.0 || w.hits[n].1 > 0.0 && own[0] != 0.0
+        if n == 0 || own[n] > 0.0 { convert += own[n] }
+    }
+    for side in 0..2u64 {
+        let (weapon, add): (f64, u64) = (0.0, if side == 0 { ADD_MIN } else { ADD_MAX })
+        for h in w.hits { weapon += if side == 0 { h.0 } else { h.1 } }
+        for n in 0..6u64 { if is_there[n] {
+            share[side][n] = ((if side == 0 { w.hits[n].0 } else { w.hits[n].1 }) * own[0] + (if n > 0 { weapon * own[n].max(0.0) } else { 0.0 })) * rate + m[add + n]
+            all[side] += share[side][n]
+            if n > 0 { elements[side] += share[side][n] }
+        } }
+    }
+    for side in 0..2u64 { for n in 0..6u64 {
+        let raw: f64 = if is_there[n] { power.raw[n] } else { 0.0 }
+        let by: u64 = if all[side] == 0.0 { 1 } else { side }
+        if all[1] > 0.0 { raw += share[by][n] / all[by] * power.any }
+        by = if elements[side] == 0.0 { 1 } else { side }
+        if n > 0 && elements[1] > 0.0 { raw += share[by][n] / elements[by] * power.rainbow }
+        sum += ((share[side][n] * power.pct[n] + raw * convert) * b.boost[n]).max(0.0)
+    } }
+    sum / 2.0
+}
+
+priv fn cost_of(s: Spell, m: Vec<f64>) -> f64 {
+    let .Some(base) = s.cost else { return 0.0 }
+    if s.id == 0 || s.id > 4 { return base }
+    let cheaper = percent_of(m[STR + 2]) / percent_of(150.0) * MOST_CHEAPER
+    ((base * (1.0 - cheaper) + m[SP_RAW + s.id]) * (1.0 + m[SP_PCT + s.id] / 100.0)).max(1.0) * (1.0 + m[SP_FINAL + s.id] / 100.0)
+}
+
+pub fn figures_of(k: Kit, w: Weapon, given: Vec<f64>, level: u64) -> Figures {
+    let m = given.clone()
+    m[HP] += 5.0 * level.to_f64() + 5.0
+    for f in k.follows {
+        let sum = f.extra
+        for own in f.from { sum += (given[own.0] + (if own.0 == HP { m[HP] - given[HP] } else { 0.0 })) * own.1 }
+        m[f.to] += (if f.is_positive { sum.floor().max(0.0) } else { sum.floor() }).min(f.most)
+    }
+    let (spells, melee) = (power_of(m, true), power_of(m, false))
+    let (strong, crits) = (1.0 + percent_of(m[STR]), percent_of(m[STR + 1]) * (1.0 + m[CRIT] / 100.0))
+    let out = Figures { hits: [], costs: [], melee: 0.0, health: (m[HP] + m[HP_BONUS]).max(5.0), effective: 0.0, regen: 0.0, gain: 5.0 + m[MR] / 5.0 + m[MS] / 3.0, pool: 100.0 + m[MAX_MANA] + (percent_of(m[STR + 2]) * 100.0).floor() }
+    for s in k.spells {
+        let sum: f64 = 0.0
+        for b in s.blows {
+            let power = if b.is_spell { spells } else { melee }
+            sum += strike(b, w, m, power) * b.count * (if b.is_boosted { strong + crits } else { 1.0 })
+        }
+        if s.id == 0 { out.melee = sum * RATES[std.num.clamp(w.speed.to_i64() + m[TIER].to_i64(), 0, 6).to_u64()] }
+        out.hits.push(if s.blows.is_empty() { s.heal * out.health * (1.0 + m[HEAL] / 100.0) } else { sum })
+        out.costs.push(cost_of(s, m))
+    }
+    let (defended, dodged) = (percent_of(m[STR + 3]) * SKILL_POWER[3], percent_of(m[STR + 4]) * SKILL_POWER[4])
+    out.effective = out.health / (0.1 * dodged + (1.0 - dodged) * (1.0 - defended)) / ((2.0 - w.guard) * k.guard)
+    let regen = m[HPR_RAW] + m[HPR_RAW].abs() * m[HPR_PCT] / 100.0
+    out.regen = if m[HPR_RAW] < 0.0 { regen.min(0.0) } else { regen }
+    out
+}

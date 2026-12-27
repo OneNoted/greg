@@ -1,0 +1,186 @@
+namespace greg
+
+@derive(std.Json)
+pub struct Call {
+    pub to: str
+    pub method: str = "GET"
+    pub path: str = ""
+    pub body: str = ""
+    pub why: str = ""
+    pub files: Vec<File> = []
+    pub kept: bool = false
+}
+
+@derive(std.Json)
+pub struct File { pub name: str, pub body: str }
+
+@derive(std.Json)
+pub struct Reply { pub status: u64, pub body: str = "" }
+
+pub service World {
+    fn send(calls: Vec<Call>) -> Vec<Reply>;
+}
+
+pub struct Trouble { pub why: str }
+
+pub fn Reply.is_fine(r: Reply) -> bool { r.status >= 200 && r.status < 300 && r.status != 202 }
+
+pub fn Reply.read<T: std.Json>(r: Reply) -> T fails { Trouble } {
+    if !r.is_fine() { fail Trouble { why: r.problem() } }
+    std.json.decode<T>(r.body) catch { bad => fail Trouble { why: "Discord answered something I can't read (${bad.expected})" } }
+}
+
+pub fn Reply.problem(r: Reply) -> str {
+    match r.status {
+        202 => "Discord is still indexing this server. Try again in a minute",
+        403 => "Discord doesn't let me do that here",
+        404 => "Discord can't find that",
+        429 => "Discord asks me to slow down",
+        _ => "Discord answered ${r.status}",
+    }
+}
+
+pub fn discord(method: str, path: str, body: str = "", why: str = "") -> Call { Call { to: "discord", method: method.clone(), path: path.clone(), body: body.clone(), why: why.clone() } }
+
+pub fn look(path: str) -> Call { Call { kept: true, ..discord("GET", path) } }
+
+pub fn one(call: Call) -> Reply needs { World } {
+    let replies = World.send([call.clone()])
+    replies.try_pop() ?? Reply { status: 0 }
+}
+
+@derive(std.Json)
+pub struct User { pub id: str, pub username: str = "", pub global_name: Option<str> = .None, pub bot: bool = false, pub aka: str = "" }
+
+@derive(std.Json)
+pub struct Nick { pub id: str, pub nick: str = "" }
+
+@derive(std.Json)
+pub struct Member { pub user: Option<User> = .None, pub nick: Option<str> = .None, pub roles: Vec<str> = [], pub joined_at: Option<str> = .None, pub permissions: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Attachment { pub filename: str = "", pub content_type: Option<str> = .None, pub url: str = "" }
+
+@derive(std.Json)
+pub struct Embed { @std.Json(rename: "type") pub kind: str = "", pub title: Option<str> = .None, pub description: Option<str> = .None, pub url: Option<str> = .None, pub fields: Vec<Pair> = [], pub footer: Option<Footer> = .None, pub image: Option<Preview> = .None, pub thumbnail: Option<Preview> = .None, pub video: Option<Preview> = .None }
+
+@derive(std.Json)
+pub struct Preview { pub url: str = "", pub content_type: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Pair { pub name: str = "", pub value: str = "" }
+
+@derive(std.Json)
+pub struct Footer { pub text: str = "" }
+
+@derive(std.Json)
+pub struct Part { pub content: Option<str> = .None, pub components: Vec<Part> = [] }
+
+@derive(std.Json)
+pub struct Emoji { pub id: Option<str> = .None, pub name: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Reaction { pub count: u64 = 0, pub me: bool = false, pub emoji: Emoji }
+
+@derive(std.Json)
+pub struct Quoted { pub id: str, pub channel_id: str = "", pub author: User, pub content: str = "", pub timestamp: str = "", pub attachments: Vec<Attachment> = [], pub embeds: Vec<Embed> = [], pub mentions: Vec<User> = [], pub message_reference: Option<Pointer> = .None, pub reactions: Vec<Reaction> = [], pub components: Vec<Part> = [], pub sticker_items: Vec<Sticker> = [], pub message_snapshots: Vec<Snapshot> = [], pub referenced_message: Option<Answered> = .None }
+
+@derive(std.Json)
+pub struct Answered { pub author: User, pub content: str = "" }
+
+@derive(std.Json)
+pub struct Snapshot { pub message: Forward }
+
+@derive(std.Json)
+pub struct Forward { pub content: str = "", pub attachments: Vec<Attachment> = [], pub embeds: Vec<Embed> = [], pub sticker_items: Vec<Sticker> = [] }
+
+@derive(std.Json)
+pub struct Sticker { pub id: str = "", pub name: str = "", pub format_type: u64 = 0 }
+
+@derive(std.Json)
+pub struct Pointer { pub message_id: str = "" }
+
+@derive(std.Json)
+pub struct Message {
+    pub id: str
+    pub channel_id: str
+    pub guild_id: Option<str> = .None
+    pub author: User
+    pub member: Option<Member> = .None
+    pub content: str = ""
+    pub timestamp: str = ""
+    pub webhook_id: Option<str> = .None
+    pub attachments: Vec<Attachment> = []
+    pub embeds: Vec<Embed> = []
+    pub referenced_message: Option<Quoted> = .None
+    pub mentions: Vec<User> = []
+    pub sticker_items: Vec<Sticker> = []
+}
+
+pub fn User.named(mut u: User, nicks: Vec<Nick>) {
+    for n in nicks {
+        if n.id != u.id || n.nick == "" || u.aka != "" { continue }
+        let before = u.shown()
+        if before != n.nick { u.aka = before }
+        u.global_name = .Some(n.nick.clone())
+    }
+}
+
+pub fn User.shown(u: User) -> str { if u.global_name is .Some(name) { name.clone() } else { u.username.clone() } }
+
+pub fn Message.speaker(m: Message) -> str {
+    if m.member is .Some(member) && member.nick is .Some(nick) { return nick.clone() }
+    m.author.shown()
+}
+
+@derive(std.Json)
+pub struct Guild { pub id: str, pub name: str = "" }
+
+pub fn guilds() -> Vec<Guild> needs { World } { one(discord("GET", "users/@me/guilds")).read<Vec<Guild>>() catch { Trouble { .. } => [] } }
+
+pub struct Place { pub server: Server, pub here: Channel, pub at: str, pub label: str }
+
+pub fn looks(server: str) -> Vec<Call> { [look("guilds/$server?with_counts=true"), look("guilds/$server/channels"), look("guilds/$server/roles/member-counts")] }
+
+pub fn bounds_of(server: str) -> Vec<str> needs { Store } fails { Broken } { [r.text(0) for r in Store.rows("SELECT role FROM bounds WHERE server = ?", [text(server)])?] }
+
+pub fn server_of(guild: Reply, channels: Reply, counts: Reply) -> Server needs { Store } fails { Broken, Trouble } {
+    let s = guild.read<Server>()?
+    s.channels = channels.read<Vec<Channel>>()?
+    let known = std.json.Cursor.new(std.bytes.of_str(counts.body).view_of())
+    if !counts.is_fine() { fail Trouble { why: "Discord doesn't say just now who may read what" } }
+    for r in mut s.roles {
+        r.members = 2
+        let count = known.field(r.id) ?? continue
+        r.members = (count.as_f64() ?? 2.0).to_u64()
+    }
+    s.close_beyond(bounds_of(s.id)?)
+    s.robots = robots_in(s.id)?
+    s.machines = [r.role.clone() for r in s.robots]
+    s
+}
+
+pub fn place(server: str, at: str) -> Place needs { Store, World } fails { Broken, Trouble } {
+    let replies = World.send(looks(server))
+    if replies.len() < 3 { fail Trouble { why: "Discord did not answer" } }
+    placed(replies[0], replies[1], replies[2], at)?
+}
+
+pub fn placed(guild: Reply, channels: Reply, counts: Reply, at: str) -> Place needs { Store, World } fails { Broken, Trouble } {
+    let s = server_of(guild, channels, counts)?
+    if s.channel(at) is .Some(found) {
+        if found.closed { fail Trouble { why: "I'm not allowed to read this channel" } }
+        let here = found.to_owned()
+        s.settle_crowd(here)
+        let label = "#${here.label()}"
+        return Place { server: s, here, at: at.clone(), label }
+    }
+    let thread = one(discord("GET", "channels/$at")).read<Channel>()?
+    if !thread.is_thread() { fail Trouble { why: "I can't see this channel" } }
+    let parent = (s.channel(thread.parent_id ?? "") ?? fail Trouble { why: "I can't see the channel of this thread" }).to_owned()
+    if parent.closed { fail Trouble { why: "I'm not allowed to read this channel" } }
+    s.settle_crowd(parent)
+    let label = "the thread ${thread.label()} of #${parent.label()}"
+    let here = if thread.is_private() { Channel { id: thread.id.clone(), kind: thread.kind, name: thread.name.clone(), ..parent } } else { parent }
+    Place { server: s, here, at: at.clone(), label }
+}

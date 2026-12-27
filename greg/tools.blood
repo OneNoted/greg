@@ -1,0 +1,470 @@
+namespace greg
+
+pub const DRAWN: str = ".chart"
+pub const LIVE_MAP: str = "map.live"
+pub const APPROVAL_MS: u64 = 15 * MINUTE_MS
+priv const SEND_POLLS: u64 = 1 << 49
+pub const MOST_CHANNELS: u64 = 500
+priv const MOST_TIME_OUT_MINUTES: u64 = 40_320
+
+@derive(Eq, Show, std.Json)
+pub struct Job { pub asked: Asked, pub at: str, pub roles: Vec<str>, pub me: str, pub question: str }
+
+@derive(std.Json)
+pub struct Tool { pub name: str, pub about: str, pub input: std.json.Value, pub approval: bool = false }
+
+@derive(std.Json)
+pub struct Input {
+    pub server: Option<str> = .None
+    pub channel: Option<str> = .None
+    pub count: Option<u64> = .None
+    pub before: Option<str> = .None
+    pub query: Option<str> = .None
+    pub also: Vec<str> = []
+    pub link: Option<str> = .None
+    pub items: Vec<str> = []
+    pub slots: Vec<str> = []
+    pub mythics: Option<bool> = .None
+    pub wish: Option<str> = .None
+    pub archetype: Option<str> = .None
+    pub without: Vec<str> = []
+    pub slot: Option<str> = .None
+    pub class: Option<str> = .None
+    pub by: Vec<str> = []
+    pub need: Vec<str> = []
+    pub min_level: Option<u64> = .None
+    pub max_level: Option<u64> = .None
+    pub level: Option<u64> = .None
+    pub powders: Option<str> = .None
+    pub since: Option<str> = .None
+    pub until: Option<str> = .None
+    pub has: Option<str> = .None
+    pub mentions: Option<str> = .None
+    pub user: Option<str> = .None
+    pub name: Option<str> = .None
+    pub fact: Option<str> = .None
+    pub about: Option<str> = .None
+    pub number: Option<u64> = .None
+    pub text: Option<str> = .None
+    pub question: Option<str> = .None
+    pub answers: Vec<str> = []
+    pub hours: Option<u64> = .None
+    pub days: Option<u64> = .None
+    pub minutes: Option<u64> = .None
+    pub reason: Option<str> = .None
+    pub messages: Vec<str> = []
+    pub what: Option<str> = .None
+    pub emoji: Option<str> = .None
+    pub territories: Option<u64> = .None
+    pub versus: Option<u64> = .None
+    pub captures: Option<u64> = .None
+    pub scalar: Option<f64> = .None
+    pub to: Option<str> = .None
+    pub guild: Option<str> = .None
+    pub against: Option<str> = .None
+    pub territory: Option<str> = .None
+    pub season: Option<u64> = .None
+    pub per: Option<str> = .None
+    pub chart: Option<bool> = .None
+    pub rows: Vec<str> = []
+    pub pings: Option<bool> = .None
+    pub sort: Option<str> = .None
+    pub kind: Option<str> = .None
+    pub title: Option<str> = .None
+    pub columns: Vec<str> = []
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Outcome { Said { text: str }, Refused { why: str }, Wait { until: u64 } }
+
+priv struct Field { name: str, kind: str, about: str, needed: bool }
+
+priv fn need(name: str, kind: str, about: str) -> Field { Field { name: name.clone(), kind: kind.clone(), about: about.clone(), needed: true } }
+
+priv fn may(name: str, kind: str, about: str) -> Field { Field { needed: false, ..need(name, kind, about) } }
+
+priv fn schema(fields: Vec<Field>) -> std.json.Value {
+    let known = std.json.object()
+    let needed: Vec<str> = []
+    for f in fields {
+        let one = if f.kind == "list" { "{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":${std.json.encode(f.about)}}" } else { "{\"type\":\"${f.kind}\",\"description\":${std.json.encode(f.about)}}" }
+        known.push(f.name, std.json.Value.parse(one) ?? .Null)
+        if f.needed { needed.push(f.name.clone()) }
+    }
+    std.json.Value.parse("{\"type\":\"object\",\"properties\":${known.finish().encode()},\"required\":${std.json.encode(needed)},\"additionalProperties\":false}") ?? .Null
+}
+
+priv fn tool(name: str, about: str, fields: Vec<Field>) -> Tool { Tool { name: name.clone(), about: about.clone(), input: schema(fields) } }
+
+priv fn asking(name: str, about: str, fields: Vec<Field>) -> Tool { Tool { approval: true, ..tool(name, about, fields) } }
+
+priv fn picture() -> Field { may("chart", "boolean", "true shows the table as a picture under your answer too, already in the right form. Take it for a ranking, a comparison or a development over time, and whenever they want to see something. Not for one or two numbers") }
+
+priv fn spans(fields: Vec<Field>) -> Vec<Field> {
+    let out = [Field { name: f.name.clone(), kind: f.kind.clone(), about: f.about.clone(), needed: f.needed } for f in fields]
+    out.push(may("days", "integer", "Period: the last so many days"))
+    out.push(may("since", "string", "Period: from this day on, such as 2026-12-01"))
+    out.push(may("until", "string", "Period: up to and with this day"))
+    out.push(may("season", "integer", "Period: this guild season, such as 34"))
+    out.push(picture())
+    out
+}
+
+pub fn tools(s: Settings, allowed: Allowed, powers: u64) -> Vec<Tool> {
+    let channel = "Channel id. Leave it out for this channel"
+    let elsewhere = "Id of another server, only if <server> names one. Leave it out for this server"
+    let all: Vec<Tool> = [
+        tool("read_messages", "Read messages of a channel, newest last", [need("count", "integer", "How many, 1 to 500. Take 200 or more to sum up a day"), may("channel", "string", channel), may("before", "string", "Only messages before this message id"), may("server", "string", elsewhere)]),
+        tool("search_messages", "Search all messages of the server that the asker may read, and count them. The best hits come with the talk around them. Chat messages are short and all words of a query have to be in one message, so use the two most telling words, not a sentence, and give other wordings in also. To count what somebody wrote, give only the person", [may("query", "string", "The two words that such a message most likely contains"), may("also", "list", "Up to 7 other wordings to try at the same time: synonyms, slang, other spellings, the other language spoken here"), may("user", "string", "Only from this user id"), may("mentions", "string", "Only messages that mention this user id"), may("channel", "string", "Only in this channel id"), may("since", "string", "Only from this day on, such as 2026-12-01"), may("until", "string", "Only up to this day"), may("has", "string", "Only with one of: image, video, file, link, poll, sticker, sound"), may("sort", "string", "best, newest or oldest. best if left out"), may("server", "string", elsewhere)]),
+        tool("react", "Put an emoji on a message in this channel: the one above, the one they reply to, or any other. For their own message you can also just begin your answer with REACT", [need("emoji", "string", "One emoji, or the name of one of the server's own, such as :sonion:"), need("to", "string", "above for the message right before the request, replied for the one that the request replies to, request for the request itself, a message id, or a few words from the message or the name of who wrote it")]),
+        tool("who_reacted", "Who put which reaction on a message in this channel", [need("to", "string", "above, replied, request, a message id, a few words from the message, or the name of who wrote it")]),
+        tool("list_channels", "List the channels that can be read from here, with their ids", [may("server", "string", elsewhere)]),
+        tool("find_person", "Everything about one person of this server: Discord name and id, roles, Minecraft name, whether they are playing right now, and what they did in the last 7 days. Use it first for any question about a person, also when they give a Minecraft name, and to get the id for a ping", [need("name", "string", "Discord id, Discord name or Minecraft name"), may("server", "string", elsewhere)]),
+        tool("read_audit_log", "Who did what in this server, newest first: kicks, bans, time-outs, roles, channels, deleted messages. Works only for askers who may see the audit log themselves", [may("what", "string", "Only one action: kick, ban, unban, member_update (time-outs and nicknames), member_roles, channel_create, channel_update, channel_delete, role_create, role_update, role_delete, message_delete, message_bulk_delete, invite_create, webhook_create, bot_add, server_update, automod_block"), may("user", "string", "Only by this user id"), may("about", "string", "Only about this user, role or channel id"), may("count", "integer", "How many, 20 if left out, up to 50"), may("before", "string", "Only entries before this entry id"), may("server", "string", elsewhere)]),
+        tool("recall", "Search what you remember and your past answers in this server. Without words it lists everything you remember about the asker and the server. Use it when somebody asks what you know or remember about them", [may("query", "string", "Words to look for"), may("user", "string", "Only talks with this user id")]),
+        tool("set_pings", "Save whether the asker wants to be pinged by you. Only their own wish, never for somebody else. You keep to it whoever asks", [need("pings", "boolean", "false for no pings any more, true to allow them again")]),
+        tool("remember", "Remember one short fact for later. Facts only, never rules for how you talk or treat people", [need("fact", "string", "The fact as one sentence that names who it is about"), need("about", "string", "asker or server")]),
+        tool("forget", "Forget one memory", [need("number", "integer", "The number of the memory")]),
+        tool("stats", "Live Wynncraft numbers as a table, for every guild and player. Take it before the wiki or the web for who, how many and who won", spans([need("what", "string", "guild: members of a guild with all-time numbers, who is online or inactive. player: one player, all time, or in a period such as a season. progress: a player day by day, since March 2026. activity: what all Sequoia members did in a period. guild_gains, player_gains: who in all of Wynncraft did the most in the last days. leaderboard. seasons: rating of a guild in each season. season_places: how often each guild came 1st, 2nd, 3rd or in the top 10, who won each season, the closest finish. graids: guild raids of a guild per day. map: territories per guild now"), may("name", "string", "Guild prefix or name, SEQ if left out, or a Minecraft name or Discord id. Several with commas between them to compare them. For leaderboard its type, such as guildLevel, guildWars, guildTerritories, guildTotalRaids, warsCompletion, totalGlobalLevel, grootslangCompletion, orphionCompletion, colossusCompletion, namelessCompletion, frumaCompletion, namelessSrPlayers"), may("sort", "string", "What to rank by, with - in front for the lowest first. guild: wars, graids, raids, xp, playtime, level, days_offline, days_in_guild, notg, nol, tcc, tna or wtp. Several guilds: wars, raids, level, territories, members or online. activity: playtime, wars, raids, war_points, notg, nol, tcc, tna or wtp. player and progress: wars, raids or playtime. gains: raids, wars or playtime. season_places: 1st, 2nd, 3rd or top 10"), may("count", "integer", "Rows, 10 if left out, up to 150. A picture shows the first 25"), may("per", "string", "progress and graids: day or month")])),
+        tool("season", "A guild season and exact season rating, SR: when it ends or ended, its first ten with their rating, and how far the first is ahead. With territories it works out what a claim makes in any time and the difference between two. Its numbers are exact, so give them plainly", [may("season", "integer", "Its number, the running one if left out"), may("territories", "integer", "How many territories a guild holds"), may("versus", "integer", "Another number of territories to compare with"), may("days", "integer", "Over how many days, 7 if left out"), may("hours", "integer", "Over how many hours, instead of days"), may("scalar", "number", "The scalar of the season, 1 if they say no scaling or leave it out. It grows late in a season, typically 1.5, 2, 3, 5 and 10"), may("captures", "integer", "How many captures to count"), picture()]),
+        tool("captures", "Who took which territory from whom and when: every capture on the map since 2018. Gives the totals, who took and lost the most, the most fought over territories and the latest captures. Everything can be combined", spans([may("guild", "string", "Only what this guild took or lost: prefix or name"), may("against", "string", "With guild: only between the two"), may("territory", "string", "Only this territory"), may("per", "string", "Also a table with one row for each day, month, guild or territory"), may("sort", "string", "per guild: taken or lost first"), may("count", "integer", "How many single captures to list, 5 if left out, up to 50")])),
+        tool("wiki", "Read the Wynncraft wiki: items, quests, raids, mobs, places, mechanics, lore. Free and complete, so use it before web_search for anything in the game", [need("query", "string", "Name of the page if you know it, such as Warp or Finding the Light, or a few words")]),
+        tool("wynnbuilder", "Read, search and make Wynncraft builds with the data of WynnBuilder. solve: makes or changes a build. Give what the person wants in wish, in their own words. It finds the gear, powders, skill points and ability tree that work best together, from a weapon, a class or a link, and gives the finished link with damage, effective health, mana and weak spots. make: only puts named items or the ability tree of another archetype into a link, nothing else changes. read: everything in a link: whether it is legal, gear, damage, health, mana and abilities. items: finds gear by slot, class, level and stats. Whenever somebody posts a WynnBuilder link, read it first", [need("what", "string", "solve, make, read or items"), may("wish", "string", "For solve: what the person wants, in their own words, such as tanky, high damage, good mana, not rainbow"), may("link", "string", "The whole WynnBuilder link, to read it or to start from it"), may("items", "list", "Names of items that have to be in it, such as the weapon"), may("without", "list", "Names of items that must not be in it"), may("class", "string", "mage, archer, warrior, assassin or shaman, if no weapon is named"), may("archetype", "string", "Such as riftwalker, paladin or boltslinger. Only if they name one, or want another ability tree"), may("level", "integer", "Level of the player. Only if they say one, otherwise it is the highest"), may("slots", "list", "For solve with a link: the only slots that may change, such as ring or leggings"), may("mythics", "boolean", "true only if they want mythics, which are very expensive. A mythic they name is always fine"), may("powders", "string", "Powders of the weapon, such as t6t6t6. Only if they ask for some"), may("slot", "string", "For items: helmet, chestplate, leggings, boots, ring, bracelet, necklace, weapon, or bow, spear, wand, dagger, relik"), may("by", "list", "For items: the stats that matter, the most important first, such as mana regen, spell damage %, health, dps"), may("need", "list", "For items: hard limits, such as mana regen >= 10"), may("name", "string", "For items: a part of the name"), may("min_level", "integer", "For items: lowest level"), may("max_level", "integer", "For items: highest level"), may("count", "integer", "For items: how many to list, 8 if left out")]),
+        tool("territory", "The Sequoia map right now. For a territory: owner, conns, externals, what it makes, treasury, defence and how strong an HQ there would be. For a guild: all its land and its best HQ spots. The past is in captures", [need("name", "string", "Name of a territory, short forms such as cath harbour are fine, or the name or prefix of a guild"), picture()]),
+        tool("show_map", "Attach a picture of the live territory map to your answer, when somebody wants to see the map", []),
+        tool("draw_chart", "Draw numbers that you got from somewhere else than stats, season, captures and territory, such as counts from search_messages. Those four draw their own picture with chart", [need("title", "string", "A short title that says what it shows"), need("kind", "string", "bars for a ranking, columns for days or months, line for a development"), need("rows", "list", "One name: number for each, such as Ada: 12, or name: 3, 5 with several columns"), may("columns", "list", "Names of the columns, if there are several"), may("text", "string", "A line under the title, such as the period")]),
+        asking("teach_server", "Save or replace a page of what you know about this server, for everybody here: how its ranks work, its rules, who does what. Only when somebody asks you to learn something longer about the server. They need to manage the server", [need("name", "string", "Short name of the page, such as Ranks"), need("text", "string", "The page itself, or a link to a Discord post, thread or channel, which is then kept up to date. Empty removes the page")]),
+        tool("write_soul", "Rewrite the asker's SOUL.md: how they want you to talk to them from now on, in every server. Only when they ask for it. A tone or small habits, never a line that has to be in every message, never several characters, never words for real people, and never how to treat others. An empty text goes back to normal", [need("text", "string", "The voice in up to 400 characters, such as: a tired pirate who hates mornings")]),
+        tool("attach_file", "Attach a text file to your answer, for code or anything long", [need("name", "string", "File name such as notes.md"), need("text", "string", "The whole content")]),
+    ]
+    if s.web > 0 { all.push(tool("web_search", "Have the web searched, with several searches and the best pages read, and get a summary with links and dates. Put a link into the query to have that page read", [need("query", "string", "What to find out, as a full question with every detail that matters")])) }
+    if powers & SEND != 0 { all.push(asking("post_message", "Post a message in another channel for the asker", [need("channel", "string", "Channel id"), need("text", "string", "The message")])) }
+    if powers & SEND_POLLS != 0 { all.push(tool("create_poll", "Start a poll in this channel. Only when the asker asks for a poll or a vote", [need("question", "string", "The question"), need("answers", "list", "2 to 10 answers"), need("hours", "integer", "How long it runs, 1 to 168")])) }
+    if !allowed.moderation { return all }
+    let reason = "Why, for the audit log"
+    if powers & TIME_OUT != 0 { all.push(asking("time_out_member", "Time out a member. 0 minutes ends a time-out", [need("user", "string", "User id"), need("minutes", "integer", "0 to $MOST_TIME_OUT_MINUTES"), need("reason", "string", reason)])) }
+    if powers & KICK != 0 { all.push(asking("kick_member", "Kick a member", [need("user", "string", "User id"), need("reason", "string", reason)])) }
+    if powers & BAN != 0 { all.push(asking("ban_member", "Ban a member", [need("user", "string", "User id"), need("reason", "string", reason)])) }
+    if powers & MANAGE_MESSAGES != 0 { all.push(asking("delete_messages", "Delete messages of this channel", [need("messages", "list", "Up to 20 message ids"), need("reason", "string", reason)])) }
+    all
+}
+
+pub fn is_id(id: str) -> bool { id.len() >= 15 && id.len() <= 20 && !std.bytes.of_str(id).any({ c => !std.text.is_ascii_digit(c) }) }
+
+pub fn id_of(given: Option<str>, what: str) -> str fails { Trouble } {
+    let id = (given ?? "").trim_matches("<#@!&>")
+    if is_id(id) { id } else { fail Trouble { why: "The $what has to be an id, a long number" } }
+}
+
+priv fn said_of(given: Option<str>, what: str, most: u64) -> str fails { Trouble } {
+    let said = (given ?? "").trim()
+    if said.is_empty() || said.len() > most { fail Trouble { why: "The $what has to have 1 to $most characters" } }
+    said
+}
+
+pub fn Job.who(j: Job) -> Person { Person { id: j.asked.user.clone(), roles: j.roles.clone() } }
+
+pub fn job(message: str) -> Job needs { Store } fails { Broken, Trouble } {
+    let rows = Store.rows("SELECT details FROM asks WHERE message = ? AND state IN ('running', 'waiting', 'posting')", [text(message)])?
+    if rows.is_empty() { fail Trouble { why: "This request is over" } }
+    std.json.decode<Job>(rows[0].text(0)) catch { std.json.Bad { .. } => fail Trouble { why: "This request is damaged" } }
+}
+
+pub fn act(message: str, call: str, task: u64, name: str, arguments: str, now: u64) -> Outcome needs { Store, World } fails { Broken } {
+    let outcome = acted(message, call, task, name, arguments, now)?
+    if outcome is .Said(found) {
+        let given = std.json.decode<Input>(arguments) catch { std.json.Bad { .. } => Input {} }
+        let j = job(message) catch { Trouble { .. } => return outcome, Broken { why } => fail Broken { why } }
+        keep_step(j, name, arguments, given, found, now)?
+    }
+    outcome
+}
+
+priv fn acted(message: str, call: str, task: u64, name: str, arguments: str, now: u64) -> Outcome needs { Store, World } fails { Broken } {
+    try {
+        let j = job(message)?
+        let s = settings()?
+        let given = std.json.decode<Input>(arguments) catch { bad => fail Trouble { why: "The arguments don't fit: ${bad.expected} was expected" } }
+        match name {
+            "web_search" => return .Said(web_search(j, s, said_of(given.query, "query", 400)?, now)?),
+            "remember" => return .Said(remembered(j, given, now)?),
+            "forget" => return .Said(forgotten(j, given)?),
+            "set_pings" => {
+                let are_fine = given.pings ?? fail Trouble { why: "Say whether they want pings" }
+                set_pings(j.asked.user, are_fine, now)?
+                return .Said(if are_fine { "Saved. They can be pinged again." } else { "Saved. You can't ping them any more, whoever asks." })
+            },
+            "stats" => return .Said(reported(j, given, stats(j, given, now)?)?),
+            "wiki" => return .Said(wiki(given)?),
+            "season" => return .Said(reported(j, given, season(given, now)?)?),
+            "captures" => return .Said(reported(j, given, captures(given, now)?)?),
+            "wynnbuilder" => return .Said(wynnbuilder(given)?),
+            "territory" => return .Said(reported(j, given, territory(given, now)?)?),
+            "show_map" => return .Said(show_map(j)?),
+            "draw_chart" => return .Said(draw_chart(j, given)?),
+            "teach_server" => may_teach(j)?,
+            "write_soul" => return .Said(reborn(j, s, given, now)?),
+            "attach_file" => return .Said(attached(j, given)?),
+            _ => {},
+        }
+        let p = place(j.asked.server, j.at)?
+        let allowed = allowed_in(j.asked.server)? ?? fail Trouble { why: "I'm not allowed in this server" }
+        let known = tools(s, allowed, p.server.powers_in(p.here, j.who()))
+        let wanted = known.find_index({ t => t.name == name }) ?? fail Trouble { why: "The asker may not do that" }
+        if known[wanted].approval { return proposed(j, p, call, task, name, given, arguments, now)? }
+        .Said(match name {
+            "read_messages" => read_messages(j, reach(j, p, given)?, given)?,
+            "search_messages" => search_messages(j, reach(j, p, given)?, given, now)?,
+            "list_channels" => list_channels(reach(j, p, given)?),
+            "find_person" => find_person(j, reach(j, p, given)?, given, now)?,
+            "read_audit_log" => read_audit_log(reach(j, p, given)?, given)?,
+            "recall" => recall(j, p, given)?,
+            "create_poll" => create_poll(j, given)?,
+            "react" => react(j, p, given)?,
+            "who_reacted" => who_reacted(j, p, given)?,
+            _ => fail Trouble { why: "There is no such tool" },
+        })
+    } catch {
+        Trouble { why } => .Refused(why),
+        Unknown { why } => .Refused(why),
+        Broken { why } => fail Broken { why },
+    }
+}
+
+pub struct Reach { pub server: Server, pub open: Vec<str>, pub at: str, pub nsfw: bool, pub powers: u64, pub hidden: Vec<str>, pub withheld: u64, pub is_for_staff: bool }
+
+pub fn linked(server: str) -> Vec<str> needs { Store } fails { Broken } { [r.text(0) for r in Store.rows("SELECT other FROM links WHERE server = ? ORDER BY other", [text(server)])?] }
+
+priv fn reach(j: Job, p: Place, given: Input) -> Reach needs { Store, World } fails { Broken, Trouble } {
+    let wanted = (given.server ?? "").trim()
+    if wanted == "" || wanted == j.asked.server {
+        let open = p.server.quotable(p.here, j.who())
+        if p.server.reads(p.here, j.who()) && !open.contains(j.at) { open.push(j.at.clone()) }
+        let hidden = p.server.hidden_from(j.who())
+        return Reach { is_for_staff: p.server.all_may(p.here, VIEW_AUDIT_LOG), withheld: withheld(p.server, hidden, open), server: p.server.clone(), open, at: j.at.clone(), nsfw: p.here.nsfw, powers: p.server.powers(j.who()), hidden }
+    }
+    if !linked(j.asked.server)?.contains(wanted) { fail Trouble { why: "I may not look into that server from here" } }
+    let calls = looks(wanted)
+    calls.push(discord("GET", "guilds/$wanted/members/${j.asked.user}"))
+    let replies = World.send(calls)
+    if replies.len() < 4 || replies[3].status == 404 { fail Trouble { why: "The asker is not in that server" } }
+    let s = server_of(replies[0], replies[1], replies[2])?
+    let who = Person { id: j.asked.user.clone(), roles: replies[3].read<Member>()?.roles.clone() }
+    let open = s.within(reach_of(j.asked.server, wanted)?, who, p.here.nsfw)
+    let powers = s.powers(who)
+    let hidden = s.hidden_from(who)
+    Reach { is_for_staff: false, withheld: withheld(s, hidden, open), server: s, open, at: "", nsfw: p.here.nsfw, powers, hidden }
+}
+
+priv fn withheld(s: Server, hidden: Vec<str>, open: Vec<str>) -> u64 { s.channels.filter({ c => c.holds_text() && !hidden.contains(c.id) && !open.contains(c.id) }).len() }
+
+pub fn may_read(r: Reach, given: Option<str>) -> str needs { World } fails { Trouble } {
+    if given is .None && r.at == "" { fail Trouble { why: "Say which channel of that server" } }
+    let id = if given is .None { r.at.clone() } else { id_of(given, "channel")? }
+    if r.open.contains(id) { return id }
+    let refusal = if id == r.at { "The asker can't read the history of this channel" } else { "The asker, or somebody else who sees this channel, can't open that one, so nothing from it may be said here. If the asker can open it, they can ask me there" }
+    if r.server.channel(id) is .Some(_) { fail Trouble { why: refusal } }
+    let thread = one(discord("GET", "channels/$id")).read<Channel>() catch { Trouble { .. } => fail Trouble { why: refusal } }
+    if !thread.is_thread() || thread.is_private() || !r.open.contains(thread.parent_id ?? "") { fail Trouble { why: refusal } }
+    id
+}
+
+priv const MOST_READ: u64 = 500
+priv const PAGE_OF_MESSAGES: u64 = 100
+priv const LONGEST_READING: u64 = 100_000
+
+priv fn read_messages(j: Job, r: Reach, given: Input) -> str needs { World } fails { Trouble } {
+    let id = may_read(r, given.channel)?
+    let want = std.num.clamp(given.count ?? 50, 1, MOST_READ)
+    let before = if given.before is .Some(_) { id_of(given.before, "message")? } else { "" }
+    let found: Vec<Quoted> = []
+    while found.len() < want {
+        let size = std.num.min(want - found.len(), PAGE_OF_MESSAGES)
+        let page = one(discord("GET", "channels/$id/messages?limit=$size${if before == "" { "" } else { "&before=$before" }}")).read<Vec<Quoted>>()?
+        let got = page.len()
+        if got > 0 { before = page[got - 1].id.clone() }
+        found.append_move(page)
+        if got < size { break }
+    }
+    if found.is_empty() { return "There are no messages." }
+    if r.server.id != j.asked.server { found = found.filter({ m => m.author.id != j.me }) }
+    if found.is_empty() { return "There are no messages of people." }
+    let (said, shown) = lines(found, j.me, LONGEST_READING)
+    "$shown messages, newest last. ${if shown < found.len() || found.len() == want { "For older ones read again with before ${found[shown - 1].id}." } else { "There are no older ones." }}\n$said"
+}
+
+@derive(std.Json)
+pub struct Found { pub messages: Vec<Vec<Quoted>> = [], pub threads: Vec<Channel> = [], pub total_results: Option<u64> = .None }
+
+pub fn escaped(said: str) -> str {
+    let out: str = ""
+    let hex = "0123456789ABCDEF"
+    for at in 0..said.len() {
+        let c = said.byte(at)
+        if std.text.is_ascii_alnum(c) { out.push("${said[at..at + 1]}") } else {
+            let (high, low) = ((c >> 4).to_u64(), (c & 15).to_u64())
+            out.push("%${hex[high..high + 1]}${hex[low..low + 1]}")
+        }
+    }
+    out
+}
+
+pub fn named(ids: Vec<str>) -> str { std.text.join(["&channel_id=$id" for id in ids.view_of()[..std.num.min(ids.len(), MOST_CHANNELS)]], "") }
+
+
+priv fn list_channels(r: Reach) -> str {
+    let out: Vec<str> = []
+    for c in r.server.channels { if r.open.contains(c.id) { out.push("#${quiet(c.label())} (${c.id})") } }
+    if out.is_empty() { "There is no channel that I may quote here." } else { clipped(std.text.join(out, "\n"), 8_000) }
+}
+
+priv fn found_player(j: Job, wanted: str, now: u64) -> str needs { Store, World } fails { Broken, Trouble } { reported(j, Input {}, player(j, wanted, now)?)? }
+
+priv fn find_person(j: Job, r: Reach, given: Input, now: u64) -> str needs { Store, World } fails { Broken, Trouble } {
+    let name = said_of(given.name, "name", 64)?.trim_matches("<@!>")
+    let people = "guilds/${r.server.id}/members"
+    let home = if r.server.id == j.asked.server { r.server.id.clone() } else { "" }
+    let calls: Vec<Call> = if is_id(name) { [discord("GET", "$people/$name")] } else { [discord("GET", "$people/search?limit=8&query=${escaped(name)}")] }
+    if !is_id(name) { for p in players_named(name, home)? { calls.push(discord("GET", "$people/${p.d}")) } }
+    let replies = World.send(calls)
+    let found: Vec<Member> = []
+    for at in 0..replies.len() {
+        let some: Vec<Member> = []
+        if at == 0 && !is_id(name) { some = replies[at].read<Vec<Member>>() catch { Trouble { .. } => continue } } else { some.push(replies[at].read<Member>() catch { Trouble { .. } => continue }) }
+        for m in some { if m.user is .Some(u) && !found.any({ f => f.user is .Some(k) && k.id == u.id }) { found.push(m.clone()) } }
+    }
+    if found.is_empty() {
+        if is_id(name) { fail Trouble { why: "That person is not in this server" } }
+        let game = found_player(j, name, now) catch {
+            Trouble { .. } => fail Trouble { why: "Nobody goes by that name, neither in this server nor in Wynncraft" },
+            Broken { why } => fail Broken { why },
+        }
+        return "Nobody in this server goes by that name. As a Minecraft name:\n$game"
+    }
+    let ids: Vec<str> = []
+    for m in found { if m.user is .Some(u) { ids.push(u.id.clone()) } }
+    let games = players_of(ids, home)?
+    let has_ranks = ranks_for(r.server.id)? != ""
+    let out: Vec<str> = []
+    let sure: Vec<u64> = []
+    for at in 0..found.len() {
+        let m: view Member = found[at]
+        let user = m.user ?? continue
+        let game = game_name(games, user.id)
+        let roles: Vec<str> = []
+        let ordered = r.server.roles.clone()
+        ordered.sort_by { a, b => b.position.cmp(a.position) }
+        for known in ordered { if m.roles.contains(known.id) && roles.len() < 10 { roles.push(quiet(known.name)) } }
+        let nick: str = if m.nick is .Some(n) { n.clone() } else { user.shown() }
+        out.push("${quiet(nick)} (@${user.username}, ping with <@${user.id}>), ${if game == "" { "no linked Minecraft name" } else { "Minecraft name $game" }}, joined ${when(if m.joined_at is .Some(day) { day.clone() } else { "" })}, roles, highest first: ${std.text.join(roles, ", ")}${if has_ranks { rank_of(games, user.id) } else { "" }}")
+        if [nick, user.shown(), user.username.clone(), game].any({ n => n.lower() == name.lower() }) { sure.push(at) }
+    }
+    let at = if found.len() == 1 { 0 } else if sure.len() == 1 { sure[0] } else { return "Several people fit. Ask which one, or take the one that makes sense:\n${std.text.join(out, "\n")}" }
+    for g in games { if g.d == ids[at] { return "${out[at]}\n${found_player(j, g.u, now) catch { Trouble { why } => "$why.", Broken { why } => fail Broken { why } }}" } }
+    let same = if is_id(name) { (found[at].user ?? return out[at].clone()).username.clone() } else { name.clone() }
+    let game = found_player(j, same, now) catch {
+        Trouble { .. } => return out[at].clone(),
+        Broken { why } => fail Broken { why },
+    }
+    "${out[at]}\nThere is a Minecraft player called $same, most likely them:\n$game"
+}
+
+priv const MOST_LISTED: u64 = 60
+
+priv fn recall(j: Job, p: Place, given: Input) -> str needs { Store } fails { Broken, Trouble } {
+    let query = clipped((given.query ?? "").trim(), 300)
+    let open = p.server.quotable(p.here, j.who())
+    if p.server.reads(p.here, j.who()) && !open.contains(j.asked.channel) { open.push(j.asked.channel.clone()) }
+    let user = if given.user is .Some(_) { id_of(given.user, "user")? } else { "" }
+    let out: Vec<str> = []
+    if query == "" {
+        for f in facts_about(j.asked.server, j.asked.user, open, MOST_LISTED)? { out.push(quiet("memory ${f.n} about the asker, since ${day_of(f.at)}: ${f.fact}")) }
+        for f in facts_about(j.asked.server, EVERYONE, open, MOST_LISTED)? { out.push(quiet("memory ${f.n} about the server: ${f.fact}")) }
+        let soul = soul_of(j.asked.user)?
+        if soul != "" { out.push("their SOUL.md, how you talk to them: ${quiet(soul)}") }
+        for t in last_talks(j.asked.server, j.asked.user, open, 10)? { out.push(quiet("[${day_of(t.at)}] they asked: ${clipped(t.question, 150)}")) }
+        out.push("They see and delete all of it with /greg, also what comes from channels that not everybody here can open.")
+        return std.text.join(out, "\n")
+    }
+    for f in search_facts(j.asked.server, query, open, 10)? { out.push(quiet("memory ${f.n} about ${if f.about == EVERYONE { "the server" } else { "<@${f.about}>" }}: ${f.fact}")) }
+    for t in search_talks(j.asked.server, query, user, open, 8)? { out.push(quiet("[${day_of(t.at)}] ${t.name} (id ${t.user}) asked: ${clipped(t.question, 300)}\n  you answered: ${clipped(t.answer, 700)}")) }
+    if out.is_empty() { "You remember nothing about that." } else { std.text.join(out, "\n") }
+}
+
+priv fn remembered(j: Job, given: Input, now: u64) -> str needs { Store, World } fails { Broken, Trouble, Unknown } {
+    let fact = said_of(given.fact, "fact", 300)?
+    if given.about == .Some("server") {
+        let p = place(j.asked.server, j.at)?
+        if p.server.powers(j.who()) & MANAGE_SERVER == 0 { fail Trouble { why: "Only people who manage the server can teach me facts about it" } }
+        return "Remembered for everyone, as number ${remember(j.asked, EVERYONE, fact, now)?}."
+    }
+    "Remembered about the asker, as number ${remember(j.asked, j.asked.user, fact, now)?}."
+}
+
+priv fn forgotten(j: Job, given: Input) -> str needs { Store, World } fails { Broken, Trouble } {
+    let p = place(j.asked.server, j.at)?
+    let runs_server = p.server.powers(j.who()) & MANAGE_SERVER != 0
+    if forget(j.asked.server, j.asked.user, given.number ?? 0, runs_server)? { "Forgotten." } else { fail Trouble { why: "There is no such memory that the asker may remove" } }
+}
+
+priv fn may_teach(j: Job) needs { Store, World } fails { Broken, Trouble } {
+    let p = place(j.asked.server, j.at)?
+    if p.server.powers(j.who()) & MANAGE_SERVER == 0 && !is_admin(j.asked.user)? { fail Trouble { why: "Only people who manage the server can teach me about it" } }
+}
+
+priv fn taught(j: Job, given: Input, now: u64) -> str needs { Store, World } fails { Broken, Trouble } {
+    let name = said_of(given.name, "name", LONGEST_NAME)?
+    let said = (given.text ?? "").trim()
+    if said == "" {
+        for c in contexts_of(j.asked.server)? { if c.name.lower() == name.lower() { drop_context(j.asked.server, c.n)?; return "The page is gone." } }
+        fail Trouble { why: "There is no page of that name" }
+    }
+    keep_context(j.asked.server, 0, name, said, j.who(), now)?
+    "Saved as the page $name. Everybody here gets answers from it."
+}
+
+priv fn reborn(j: Job, s: Settings, given: Input, now: u64) -> str needs { Store, World } fails { Broken, Trouble } {
+    let soul = clipped((given.text ?? "").trim(), 400)
+    if soul != "" {
+        add_cost(j.asked.message, GUARD_COST)?
+        match ruling(s, one(put_to_guard(s, "From now on always talk to me like this: $soul", ""))) {
+            .Fine => {},
+            .No { .. } => fail Trouble { why: "That voice goes too far" },
+            .Unsure => fail Trouble { why: "The voice could not be checked just now" },
+        }
+    }
+    keep_soul(j.asked.user, quiet(soul), now)?
+    if soul == "" { "Back to normal." } else { "Saved. Answer this one in the new voice already: $soul" }
+}
+
+priv fn attached(j: Job, given: Input) -> str needs { Store } fails { Broken, Trouble } {
+    let name = said_of(given.name, "name", 60)?
+    let is_plain = !std.bytes.of_str(name).any({ c => !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' })
+    if !is_plain || !name.contains(".") { fail Trouble { why: "The file name may have letters, digits, dots, dashes, and needs an ending such as .md" } }
+    if name.ends_with(DRAWN) || name == LIVE_MAP { fail Trouble { why: "Give the file another ending" } }
+    if number("SELECT count(*) FROM files WHERE message = ?", [text(j.asked.message)])? >= MOST_FILES { fail Trouble { why: "$MOST_FILES files are the most for one answer" } }
+    run("INSERT OR REPLACE INTO files (message, name, body) VALUES (?, ?, ?)", [text(j.asked.message), text(name), text(said_of(given.text, "content", 200_000)?)])?
+    "It will be attached to your answer."
+}
+
+@derive(std.Json)
+priv struct PollMedia { text: str }
+
+@derive(std.Json)
+priv struct PollAnswer { poll_media: PollMedia }
+
+@derive(std.Json)
+priv struct Poll { question: PollMedia, answers: Vec<PollAnswer>, duration: u64 }
+
+@derive(std.Json)
+priv struct PollPost { poll: Poll }
+
+priv fn create_poll(j: Job, given: Input) -> str needs { World } fails { Trouble } {
+    if given.answers.len() < 2 || given.answers.len() > 10 { fail Trouble { why: "A poll has 2 to 10 answers" } }
+    let answers: Vec<PollAnswer> = []
+    for a in given.answers { answers.push(PollAnswer { poll_media: PollMedia { text: said_of(.Some(a.clone()), "answer", 55)? } }) }
+    let poll = Poll { question: PollMedia { text: said_of(given.question, "question", 300)? }, answers, duration: std.num.clamp(given.hours ?? 24, 1, 168) }
+    let reply = one(discord("POST", "channels/${j.at}/messages", std.json.encode(PollPost { poll }), "Asked by ${j.asked.name} (${j.asked.user})"))
+    if reply.is_fine() { "The poll is up." } else { fail Trouble { why: reply.problem() } }
+}

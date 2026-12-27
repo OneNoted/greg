@@ -1,0 +1,27 @@
+namespace checks
+
+pub struct Failed { pub why: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let failed: u64 = 0
+        failed += told("nobody hears from a channel that they cannot read themselves", try check_1())
+        failed += told("a channel is quoted only where everyone may read it", try check_2())
+        failed += told("a moderator outranks only those below", try check_3())
+        failed += told("only a listed server, a new message and a person who is not blocked are heard", try check_4())
+        failed += told("six questions at a time, a few each minute, and only the first refusal is told", try check_5())
+        failed += told("money is held before it is spent, so a crowd cannot pass the budget", try check_6())
+        failed += told("what got stuck counts as spent, and old talks are forgotten", try check_7())
+        failed += told("memories and talks are found by words, and only where the reader may look", try check_8())
+        failed += told("settings change while it runs, within bounds", try check_9())
+        failed += told("whoever sees an answer may ask again at once", try check_10())
+        if failed == 0 { 0 } else { 1 }
+    }
+}
+
+priv fn told(name: str, outcome: Result<(), Failed>) -> u64 needs { std.sys.Stdio } {
+    match outcome {
+        .Ok(_) => { std.sys.Stdio.write_out("ok   $name\n") ?? (); 0 },
+        .Err(e) => { std.sys.Stdio.eprintln("FAIL $name: ${e.why}"); 1 },
+    }
+}

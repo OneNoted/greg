@@ -1,0 +1,135 @@
+namespace greg
+
+pub const ANSWER_TOKENS: u64 = 8_000
+pub const SEARCH_CALL: u64 = CENT
+pub const SEARCH_ANSWER_TOKENS: u64 = 8_000
+priv const SEARCHES_HELD: u64 = 3
+priv const SEARCH_TOKENS_HELD: u64 = 100_000
+priv const ANSWERS_HELD: u64 = 2
+pub const GUARD_COST: u64 = 250_000
+pub const PAGE_MS: u64 = 60 * MINUTE_MS
+priv const STUCK_MS: u64 = 3 * MINUTE_MS
+priv const AT_ONCE: u64 = 6
+pub const HOUR_MS: u64 = 60 * MINUTE_MS
+
+@derive(Eq, Show, std.Json)
+pub struct Asked { pub message: str, pub server: str, pub channel: str, pub user: str, pub name: str }
+
+@derive(Eq, Show)
+pub enum Verdict { Ignore, Slow { tell: bool }, Broke(str), Go(u64), Wait { until: u64, most: u64, minutes: u64 } }
+
+pub fn Model.search_cost(m: Model) -> u64 { SEARCH_CALL * SEARCHES_HELD + SEARCH_TOKENS_HELD * m.input + SEARCH_ANSWER_TOKENS * m.output }
+
+pub fn worst_case(s: Settings, m: Model) -> u64 {
+    GUARD_COST + s.context * 1_000 * (m.input * 2 + s.turns * m.cached) + ANSWERS_HELD * ANSWER_TOKENS * m.output
+}
+
+pub fn month_start(now: u64) -> u64 {
+    let days = now / DAY_MS
+    let date = std.time.civil_from_days(days.to_i64())
+    (days - (date.day.to_u64() - 1)) * DAY_MS
+}
+
+pub fn spent_since(at: u64) -> u64 needs { Store } fails { Broken } { number("SELECT coalesce(sum(held + cost), 0) FROM asks WHERE at >= ?", [int(at)])? }
+
+priv fn asked_since(column: str, id: str, at: u64) -> u64 needs { Store } fails { Broken } {
+    number("SELECT count(*) FROM asks WHERE $column = ? AND at > ? AND state <> 'limited'", [text(id), int(at)])?
+}
+
+priv fn note(a: Asked, now: u64, state: str, held: u64) needs { Store } fails { Broken } {
+    run("INSERT INTO asks (message, server, channel, user, name, at, state, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [text(a.message), text(a.server), text(a.channel), text(a.user), text(a.name), int(now), text(state), int(held)])?
+}
+
+priv fn slowed(a: Asked, now: u64) -> Verdict needs { Store } fails { Broken } {
+    let told = number("SELECT count(*) FROM asks WHERE user = ? AND at > ? AND state = 'limited'", [text(a.user), int(now.saturating_sub(MINUTE_MS))])?
+    if told == 0 { note(a, now, "limited", 0)? }
+    .Slow { tell: told == 0 }
+}
+
+pub fn admit(a: Asked, s: Settings, now: u64) -> Verdict needs { Store } fails { Broken } {
+    if s.paused || allowed_in(a.server)? is .None { return .Ignore }
+    if number("SELECT count(*) FROM blocked WHERE id = ? AND until > ?", [text(a.user), int(now)])? > 0 { return .Ignore }
+    if number("SELECT count(*) FROM asks WHERE message = ?", [text(a.message)])? > 0 { return .Ignore }
+    let busy = number("SELECT count(*) FROM asks WHERE user = ? AND at > ? AND state IN ('checking', 'running')", [text(a.user), int(now.saturating_sub(STUCK_MS))])?
+    let day = now.saturating_sub(DAY_MS)
+    if busy >= AT_ONCE || asked_since("user", a.user, now.saturating_sub(MINUTE_MS))? >= s.user_minute || asked_since("user", a.user, day)? >= s.user_day || asked_since("server", a.server, day)? >= s.server_day { return slowed(a, now)? }
+    let slow = Store.rows("SELECT most, minutes FROM slow WHERE channel = ?", [text(a.channel)])?
+    if !slow.is_empty() && !is_admin(a.user)? {
+        let (most, minutes) = (slow[0].count(0), slow[0].count(1))
+        let turns = Store.rows("SELECT at FROM turns WHERE channel = ? AND user = ? AND at > ? ORDER BY at DESC LIMIT ?", [text(a.channel), text(a.user), int(now.saturating_sub(minutes * MINUTE_MS)), int(most)])?
+        if turns.len() >= most {
+            let until = turns[turns.len() - 1].count(0) + minutes * MINUTE_MS
+            if number("SELECT count(*) FROM asks WHERE user = ? AND channel = ? AND at > ? AND state = 'limited'", [text(a.user), text(a.channel), int(turns[0].count(0))])? > 0 { return .Slow { tell: true } }
+            note(a, now, "limited", 0)?
+            return .Wait { until, most, minutes }
+        }
+        run("INSERT INTO turns (channel, user, at) VALUES (?, ?, ?)", [text(a.channel), text(a.user), int(now)])?
+    }
+    let model = model_named(s.model) catch { Unknown { why } => return .Broke(why) }
+    let held = worst_case(s, model)
+    let own = number("SELECT coalesce(sum(held + cost), 0) FROM asks WHERE user = ? AND at > ?", [text(a.user), int(day)])?
+    if own + held > s.user_day_cents * CENT { return .Broke("You've used up your share of my budget for today.") }
+    if spent_since(now - now % DAY_MS)? + held > s.day_cents * CENT { return .Broke("I've used up my budget for today. I'm back at midnight UTC.") }
+    if spent_since(month_start(now))? + held > s.month_cents * CENT { return .Broke("I've used up my budget for this month.") }
+    note(a, now, "checking", held)?
+    .Go(held)
+}
+
+pub fn move_on(message: str, state: str) needs { Store } fails { Broken } { run("UPDATE asks SET state = ? WHERE message = ?", [text(state), text(message)])? }
+
+pub fn settle(message: str, state: str, cost: u64) needs { Store } fails { Broken } {
+    run("UPDATE asks SET state = ?, cost = cost + ?, held = 0, details = '' WHERE message = ? AND state IN ('checking', 'running', 'waiting', 'posting')", [text(state), int(cost), text(message)])?
+}
+
+pub fn add_cost(message: str, cost: u64) needs { Store } fails { Broken } { run("UPDATE asks SET cost = cost + ?, held = max(held - ?, 0) WHERE message = ?", [int(cost), int(cost), text(message)])? }
+
+@derive(Copy, std.Json)
+pub struct Tokens { pub fresh: u64 = 0, pub written: u64 = 0, pub cached: u64 = 0, pub output: u64 = 0 }
+
+pub fn keep_spent(message: str, kind: str, cost: u64, t: Tokens) needs { Store } fails { Broken } {
+    run("INSERT INTO spent (message, kind, cost, fresh, written, cached, output) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (message, kind) DO UPDATE SET cost = cost + excluded.cost, fresh = fresh + excluded.fresh, written = written + excluded.written, cached = cached + excluded.cached, output = output + excluded.output", [text(message), text(kind), int(cost), int(t.fresh), int(t.written), int(t.cached), int(t.output)])?
+}
+
+pub fn slow_down(channel: str, most: u64, minutes: u64) needs { Store } fails { Broken } {
+    run("DELETE FROM turns WHERE channel = ?", [text(channel)])?
+    if most == 0 { return run("DELETE FROM slow WHERE channel = ?", [text(channel)])? }
+    run("INSERT OR REPLACE INTO slow (channel, most, minutes) VALUES (?, ?, ?)", [text(channel), int(most), int(std.num.clamp(minutes, 1, 1_440))])?
+}
+
+pub fn strike(user: str, now: u64) -> bool needs { Store } fails { Broken } {
+    let refused = number("SELECT count(*) FROM asks WHERE user = ? AND at > ? AND state = 'tricked'", [text(user), int(now.saturating_sub(60 * MINUTE_MS))])?
+    if refused < 5 { return false }
+    block(user, now + 10 * MINUTE_MS, "tried to break the rules $refused times in an hour")?
+    true
+}
+
+pub fn block(user: str, until: u64, why: str) needs { Store } fails { Broken } {
+    run("INSERT INTO blocked (id, until, why) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET until = excluded.until, why = excluded.why", [text(user), int(until), text(why)])?
+}
+
+pub fn tidy(s: Settings, now: u64) needs { Store } fails { Broken } {
+    run("UPDATE asks SET state = 'failed', cost = cost + held, held = 0 WHERE state IN ('checking', 'running', 'waiting', 'posting') AND at < ?", [int(now.saturating_sub(HOUR_MS))])?
+    run("UPDATE asks SET details = '' WHERE details <> '' AND state NOT IN ('checking', 'running', 'waiting', 'posting')", [])?
+    run("DELETE FROM talks WHERE rowid IN (SELECT n FROM asks WHERE at < ?)", [int(now.saturating_sub(s.keep_days * DAY_MS))])?
+    run("DELETE FROM asks WHERE at < ?", [int(now.saturating_sub(62 * DAY_MS))])?
+    run("DELETE FROM spent WHERE message NOT IN (SELECT message FROM asks)", [])?
+    run("DELETE FROM turns WHERE at < ?", [int(now.saturating_sub(DAY_MS))])?
+    run("DELETE FROM pings WHERE at < ?", [int(now.saturating_sub(HOUR_MS))])?
+    run("DELETE FROM files WHERE message IN (SELECT message FROM asks WHERE state NOT IN ('checking', 'running', 'waiting', 'posting'))", [])?
+    run("DELETE FROM work WHERE at < ?", [int(now.saturating_sub(DAY_MS))])?
+    run("DELETE FROM drafts WHERE message NOT IN (SELECT message FROM asks)", [])?
+    run("DELETE FROM approvals WHERE until < ?", [int(now.saturating_sub(DAY_MS))])?
+    run("DELETE FROM pages WHERE at < ?", [int(now.saturating_sub(PAGE_MS))])?
+    run("DELETE FROM blocked WHERE until < ?", [int(now)])?
+}
+
+pub fn unblock(user: str) needs { Store } fails { Broken } { run("UPDATE blocked SET until = 0 WHERE id = ?", [text(user)])? }
+
+pub fn hold_more(a: Asked, s: Settings, more: u64, now: u64) -> bool needs { Store } fails { Broken } {
+    let own = number("SELECT coalesce(sum(held + cost), 0) FROM asks WHERE user = ? AND at > ?", [text(a.user), int(now.saturating_sub(DAY_MS))])?
+    if own + more > s.user_day_cents * CENT || spent_since(now - now % DAY_MS)? + more > s.day_cents * CENT || spent_since(month_start(now))? + more > s.month_cents * CENT { return false }
+    run("UPDATE asks SET held = held + ? WHERE message = ?", [int(more), text(a.message)])?
+    true
+}
+
+pub fn pay_held(message: str, held: u64, cost: u64) needs { Store } fails { Broken } { run("UPDATE asks SET held = max(held - ?, 0), cost = cost + ? WHERE message = ?", [int(held), int(cost), text(message)])? }

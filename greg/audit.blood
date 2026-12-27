@@ -1,0 +1,74 @@
+namespace greg
+
+@derive(std.Json)
+priv struct Change { key: str = "", new_value: Option<std.json.Value> = .None, old_value: Option<std.json.Value> = .None }
+
+@derive(std.Json)
+priv struct Entry { id: str, user_id: Option<str> = .None, target_id: Option<str> = .None, action_type: u64 = 0, changes: Vec<Change> = [], reason: Option<str> = .None }
+
+@derive(std.Json)
+priv struct AuditLog { audit_log_entries: Vec<Entry> = [], users: Vec<User> = [] }
+
+// https://docs.discord.com/developers/resources/audit-log#audit-log-entry-object-audit-log-events
+priv const ACTIONS: [(str, u64); 34] = [
+    ("server_update", 1), ("channel_create", 10), ("channel_update", 11), ("channel_delete", 12), ("channel_permission_add", 13), ("channel_permission_update", 14), ("channel_permission_delete", 15),
+    ("kick", 20), ("prune", 21), ("ban", 22), ("unban", 23), ("member_update", 24), ("member_roles", 25), ("voice_move", 26), ("voice_disconnect", 27), ("bot_add", 28),
+    ("role_create", 30), ("role_update", 31), ("role_delete", 32), ("invite_create", 40), ("invite_delete", 42), ("webhook_create", 50), ("webhook_update", 51), ("webhook_delete", 52),
+    ("emoji_create", 60), ("emoji_delete", 62), ("message_delete", 72), ("message_bulk_delete", 73), ("message_pin", 74), ("message_unpin", 75), ("app_add", 80), ("app_remove", 82), ("automod_block", 143), ("automod_time_out", 145),
+]
+pub const DISCORD_EPOCH: u64 = 1_420_070_400_000
+priv const MOST_ENTRIES: u64 = 50
+
+priv fn action_name(kind: u64) -> str {
+    for (name, n) in ACTIONS { if n == kind { return "$name" } }
+    "action $kind"
+}
+
+priv fn short(v: Option<std.json.Value>) -> str { if v is .Some(some) { clipped(some.encode(), 160) } else { "nothing" } }
+
+priv fn whom(id: str, users: Vec<User>, s: Server) -> str {
+    for u in users { if u.id == id { return "${u.shown()} (@${u.username}, id $id)" } }
+    for r in s.roles { if r.id == id { return "role ${r.name}" } }
+    if s.channel(id) is .Some(c) { "#${c.label()}" } else { id.clone() }
+}
+
+priv const PAGE: u64 = 100
+priv const LONGEST_LOG: u64 = 12_000
+
+pub fn read_audit_log(r: Reach, given: Input) -> str needs { Store, World } fails { Broken, Trouble } {
+    if !bounds_of(r.server.id)?.is_empty() { fail Trouble { why: "The audit log of that server is off limits for me" } }
+    if r.powers & VIEW_AUDIT_LOG == 0 { fail Trouble { why: "The asker may not see the audit log of that server" } }
+    if !r.is_for_staff { fail Trouble { why: "Not everybody who reads this channel may see the audit log. The asker can ask me in a channel where all of them may" } }
+    let path = "guilds/${r.server.id}/audit-logs?limit=$PAGE"
+    let what = (given.what ?? "").trim().lower()
+    if what != "" {
+        let kind: u64 = 0
+        for (name, n) in ACTIONS { if name == what { kind = n } }
+        if kind == 0 { fail Trouble { why: "There is no such action. Pick one of ${std.text.join(["${a.0}" for a in ACTIONS], ", ")}" } }
+        path.push("&action_type=$kind")
+    }
+    if given.user is .Some(_) { path.push("&user_id=${id_of(given.user, "user")?}") }
+    if given.before is .Some(_) { path.push("&before=${id_of(given.before, "entry")?}") }
+    let reply = one(discord("GET", path))
+    if reply.status == 403 { fail Trouble { why: "My own role lacks the permission View Audit Log in that server. An admin has to turn it on" } }
+    let log = reply.read<AuditLog>()?
+    let about = if given.about is .Some(_) { id_of(given.about, "target")? } else { "" }
+    let most = std.num.clamp(given.count ?? 20, 1, MOST_ENTRIES)
+    let out: Vec<str> = []
+    let last: str = ""
+    let (seen, size): (u64, u64) = (0, 0)
+    for e in log.audit_log_entries {
+        if out.len() >= most || size > LONGEST_LOG { break }
+        last = e.id.clone()
+        seen += 1
+        let target: str = if e.target_id is .Some(t) { t.clone() } else { "" }
+        if about != "" && target != about { continue }
+        let by: str = if e.user_id is .Some(u) { whom(u, log.users, r.server) } else { "somebody" }
+        let changes = std.text.join(["${c.key}: ${short(c.old_value)} > ${short(c.new_value)}" for c in e.changes], "; ")
+        out.push(quiet("[${day_of(((std.num.parse_u64(e.id) ?? 0) >> 22) + DISCORD_EPOCH)}] $by: ${action_name(e.action_type)}${if target == "" { "" } else { " on ${whom(target, log.users, r.server)}" }}${if changes == "" { "" } else { ", ${clipped(changes, 500)}" }}${if e.reason is .Some(why) { ", because: ${clipped(why, 300)}" } else { "" }}"))
+        size += out[out.len() - 1].len()
+    }
+    let more: str = if seen < log.audit_log_entries.len() || log.audit_log_entries.len() == PAGE { "\nFor older ones use before $last" } else { "" }
+    if out.is_empty() { return if more == "" { "The audit log has nothing like that. It goes back 45 days." } else { "Nothing like that in the newest $seen entries.$more" } }
+    "Newest first, times in UTC:\n${std.text.join(out, "\n")}$more"
+}

@@ -1,0 +1,121 @@
+namespace builds
+
+pub const MOST_IN_ONE: i64 = 100
+priv const NO_LIMIT: i64 = 1_000_000
+priv const MOST_STEPS: u64 = 2_000
+
+@derive(Copy)
+pub struct Need { pub assigned: [i64; 5], pub total: i64 }
+
+@derive(Copy)
+priv struct Body { assigned: [i64; 5], have: [i64; 5], kept: [i64; 5], total: i64 }
+
+priv struct Search { movable: Vec<Load>, first: Vec<u64>, last: Vec<Load>, weapon: Option<Load>, most: [i64; 5], limit: i64, steps: u64, best: Option<Need> }
+
+pub fn points_available(level: u64) -> i64 { if level >= 101 { 200 } else { (level.saturating_sub(1) * 2).to_i64() } }
+
+priv fn is_over(assigned: [i64; 5], most: [i64; 5]) -> bool {
+    for p in 0..5u64 { if assigned[p] > most[p] { return true } }
+    false
+}
+
+pub fn Need.fits(n: Need, room: i64) -> bool { n.total <= room && !is_over(n.assigned, [MOST_IN_ONE; 5]) }
+
+pub fn Load.is_free(l: Load) -> bool {
+    for p in 0..5u64 { if l.needs[p] > 0 { return false } }
+    true
+}
+
+priv fn is_helpful(l: Load) -> bool {
+    for p in 0..5u64 { if l.gives[p] > 0 { return true } }
+    false
+}
+
+priv fn is_plain(l: Load) -> bool {
+    for p in 0..5u64 { if l.gives[p] != 0 { return false } }
+    true
+}
+
+priv fn put_on(b: Body, l: Load, is_held: bool) -> Body {
+    let out = b
+    for p in 0..5u64 {
+        let (need, gives) = (l.needs[p], if is_held { 0 } else { l.gives[p] })
+        let more: i64 = if need > 0 { std.num.max(need - b.have[p], 0) } else { 0 }
+        if gives < 0 && b.kept[p] > 0 { more += std.num.max(b.kept[p] - b.have[p] - gives, 0) }
+        if need > 0 { out.kept[p] = std.num.max(b.kept[p], need + gives) }
+        out.assigned[p] += more
+        out.total += more
+        out.have[p] += more + gives
+    }
+    out
+}
+
+priv fn leads(a: Load, b: Load) -> bool {
+    for p in 0..5u64 { if a.lifts[p] && (a.needs[p] < b.needs[p] || b.gives[p] < 0) { return true } }
+    false
+}
+
+priv fn order_of(movable: Vec<Load>) -> Vec<u64> {
+    let count = movable.len()
+    let after: Vec<u64> = [0 for _ in movable]
+    for a in 0..count { for b in 0..count { if a != b && leads(movable[a], movable[b]) { after[a] |= 1 << b } } }
+    for by in 0..count { for a in 0..count { if after[a] >> by & 1 == 1 { after[a] |= after[by] } } }
+    let first: Vec<u64> = [0 for _ in movable]
+    for a in 0..count { for b in 0..count { if after[a] >> b & 1 == 1 && after[b] >> a & 1 == 0 { first[b] |= 1 << a } } }
+    first
+}
+
+priv fn is_worse(s: Search, total: i64, assigned: [i64; 5]) -> bool {
+    if total > s.limit || s.limit < NO_LIMIT && (s.best is .Some(_) || is_over(assigned, s.most)) { return true }
+    let .Some(b) = s.best else { return false }
+    let (was_over, now_over) = (is_over(b.assigned, s.most), is_over(assigned, s.most))
+    if was_over == now_over { total >= b.total } else { now_over }
+}
+
+priv fn dress(mut s: Search, b: Body, worn: u64) {
+    s.steps += 1
+    if s.limit < NO_LIMIT && s.steps > MOST_STEPS || is_worse(s, b.total, b.assigned) { return }
+    if worn == (1 << s.movable.len()) - 1 {
+        let end = b
+        for l in s.last { end = put_on(end, l, false) }
+        if s.weapon is .Some(w) { end = put_on(end, w, true) }
+        if !is_worse(s, end.total, end.assigned) { s.best = .Some(Need { assigned: end.assigned, total: end.total }) }
+        return
+    }
+    for n in 0..s.movable.len() {
+        if worn >> n & 1 == 1 || s.first[n] & ~worn != 0 { continue }
+        dress(mut s, put_on(b, s.movable[n], false), worn | 1 << n)
+    }
+}
+
+priv fn searched(worn: Vec<Load>, weapon: Option<Load>, given: [i64; 5], most: [i64; 5], limit: i64) -> Option<Need> {
+    let start = Body { assigned: [0; 5], have: given, kept: [0; 5], total: 0 }
+    let s = Search { movable: [], first: [], last: [], weapon, most, limit, steps: 0, best: .None }
+    for l in worn { if l.is_free() { for p in 0..5u64 { start.have[p] += l.gives[p] } } else if is_helpful(l) { s.movable.push(l) } else if !is_plain(l) { s.last.push(l) } }
+    for l in worn { if !l.is_free() && is_plain(l) { s.last.push(l) } }
+    s.first = order_of(s.movable)
+    dress(mut s, start, 0)
+    s.best
+}
+
+pub fn least_points(worn: Vec<Load>, weapon: Option<Load>, given: [i64; 5]) -> Need { searched(worn, weapon, given, [MOST_IN_ONE; 5], NO_LIMIT) ?? Need { assigned: [0; 5], total: 0 } }
+
+priv fn floor_of(worn: Vec<Load>, weapon: Load) -> Need {
+    let out = Need { assigned: [0; 5], total: 0 }
+    for p in 0..5u64 {
+        let sum: i64 = 0
+        for l in worn { sum += l.gives[p] }
+        let own: i64 = if weapon.needs[p] > 0 { weapon.needs[p] - sum } else { 0 }
+        for l in worn { if l.needs[p] > 0 { own = std.num.max(own, l.needs[p] + l.gives[p] - sum) } }
+        out.assigned[p] = std.num.max(own, 0)
+        out.total += out.assigned[p]
+    }
+    out
+}
+
+pub fn can_be_worn(worn: Vec<Load>, weapon: Load, room: i64) -> bool {
+    if !floor_of(worn, weapon).fits(room) { return false }
+    let (most, left): ([i64; 5], i64) = ([MOST_IN_ONE; 5], room)
+    for l in worn { for p in 0..5u64 { if l.needs[p] > 0 && l.gives[p] < 0 { most[p] += l.gives[p]; left += l.gives[p] } } }
+    searched(worn, .Some(weapon), [0; 5], most, left) is .Some(_)
+}

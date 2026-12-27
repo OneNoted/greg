@@ -1,0 +1,160 @@
+namespace greg
+
+@derive(std.Json)
+priv struct Owner { uuid: str = "", name: str = "", prefix: str = "" }
+
+@derive(Copy, std.Json)
+priv struct Goods { emeralds: f64 = 0.0, ore: f64 = 0.0, crops: f64 = 0.0, fish: f64 = 0.0, wood: f64 = 0.0 }
+
+@derive(std.Json)
+priv struct Live { headquarters: bool = false, headquarters_territory: Option<str> = .None, held_resources: Option<Goods> = .None, production_rates: Option<Goods> = .None, treasury: Option<str> = .None, defense_tier: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Land { guild: Owner = Owner {}, acquired: str = "", resources: Goods = Goods {}, connections: Vec<str> = [], runtime: Option<Live> = .None }
+
+priv struct Spot { name: str, land: Land }
+
+priv const HOPS: u64 = 3
+priv const MOST_FITTING: u64 = 8
+priv const MOST_LANDS: u64 = 80
+
+priv fn lands() -> Vec<Spot> needs { World } fails { Trouble } {
+    let reply = one(Call { to: "map", path: "api/territories" })
+    if !reply.is_fine() { fail Trouble { why: "The Sequoia map does not answer just now (${reply.status})" } }
+    let all = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+    let out: Vec<Spot> = []
+    while (all.next_field() catch { std.json.Bad { .. } => .None }) is .Some(place) {
+        let name = place.key_str() catch { std.json.Bad { .. } => continue }
+        let land = std.json.decode_bytes<Land>(place.value.raw() catch { std.json.Bad { .. } => continue }) catch { std.json.Bad { .. } => continue }
+        out.push(Spot { name, land })
+    }
+    if out.is_empty() { fail Trouble { why: "The Sequoia map sent nothing I can read" } }
+    out
+}
+
+priv fn normal(name: str) -> str { name.lower().replace("'", "").replace("’", "").replace("-", " ").replace("harbor", "harbour").trim() }
+
+priv fn fits(name: str, query: str) -> bool {
+    let words = ["$w" for w in normal(name).split(" ")]
+    let at: u64 = 0
+    for q in normal(query).split(" ") {
+        if q == "" { continue }
+        while at < words.len() && !words[at].starts_with(q) { at += 1 }
+        if at == words.len() { return false }
+        at += 1
+    }
+    true
+}
+
+priv fn index_of(all: Vec<Spot>) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for at in 0..all.len() { out.insert(all[at].name.clone(), at) }
+    out
+}
+
+priv fn around(all: Vec<Spot>, known: Map<str, u64>, start: u64) -> Vec<u64> {
+    let seen: Vec<bool> = Vec.filled(all.len(), false)
+    seen[start] = true
+    let (found, edge): (Vec<u64>, Vec<u64>) = ([], [start])
+    for _ in 0..HOPS {
+        let next: Vec<u64> = []
+        for at in edge {
+            for name in all[at].land.connections {
+                let to = known.lookup(name) ?? continue
+                if seen[to] { continue }
+                seen[to] = true
+                next.push(to)
+                found.push(to)
+            }
+        }
+        edge = next
+    }
+    found
+}
+
+priv fn makes(g: Goods) -> str {
+    let out: Vec<str> = []
+    for (n, name) in [(g.emeralds, "emeralds"), (g.ore, "ore"), (g.crops, "crops"), (g.fish, "fish"), (g.wood, "wood")] { if n > 0.0 { out.push("${figure(n)} $name") } }
+    if out.is_empty() { "nothing" } else { std.text.join(out, ", ") }
+}
+
+priv fn hold_time(acquired: str, now: u64) -> str {
+    let days = days_since(acquired, now)
+    if days >= 1.0 { "${figure(days)} days" } else if days * 24.0 >= 1.0 { "${figure(days * 24.0)} hours" } else { "${figure(days * 1_440.0)} minutes" }
+}
+
+priv fn strength(conns: u64, externals: u64) -> str { figure((1.0 + conns.to_f64() * 0.3) * (1.5 + externals.to_f64() * 0.25)) }
+
+priv fn told_land(all: Vec<Spot>, at: u64, now: u64) -> str {
+    let known = index_of(all)
+    let p: view Spot = all[at]
+    let owner = p.land.guild.uuid.clone()
+    let near = around(all, known, at)
+    let own_near: u64 = 0
+    for n in near { if all[n].land.guild.uuid == owner { own_near += 1 } }
+    let (own_conns, names): (u64, Vec<str>) = (0, [])
+    for c in p.land.connections {
+        let to = known.lookup(c) ?? continue
+        if all[to].land.guild.uuid == owner { own_conns += 1 }
+        names.push("$c (${all[to].land.guild.prefix})")
+    }
+    let conns = names.len()
+    let out = "${p.name}, held by ${p.land.guild.name} [${p.land.guild.prefix}] for ${hold_time(p.land.acquired, now)}.\nConns: $conns in all, $own_conns of them held by ${p.land.guild.prefix}: ${std.text.join(names, ", ")}.\nExternals, meaning territories within $HOPS hops: ${near.len()} in all with the conns counted, ${near.len() - conns} without them. ${p.land.guild.prefix} holds $own_near of the ${near.len()}.\nMakes per hour: ${makes(p.land.resources)}."
+    if p.land.runtime is .Some(live) {
+        if live.headquarters { out.push("\nIt is the HQ of ${p.land.guild.prefix}.") } else if live.headquarters_territory is .Some(hq) { out.push("\nThe HQ of ${p.land.guild.prefix} is $hq.") }
+        if live.treasury is .Some(t) { out.push(" Treasury ${t.lower()}.") }
+        if live.defense_tier is .Some(d) { out.push(" Defence ${d.lower()}.") }
+        if live.production_rates is .Some(rates) { out.push(" With its upgrades it makes ${makes(rates)} per hour.") }
+    }
+    out.push("\nAs an HQ its tower would be ${strength(own_conns, own_near)} times the base with what ${p.land.guild.prefix} holds now, and ${strength(conns, near.len())} times with everything around it.")
+    out
+}
+
+priv fn told_guild(all: Vec<Spot>, name: str, now: u64) -> Numbers {
+    let wanted = name.lower().trim_matches("[]")
+    let known = index_of(all)
+    let t = Table { title: "", note: "right now", series: ["HQ strength", "conns", "externals", "days held"] }
+    let (who, hq): (str, str) = ("", "none")
+    let sum = Goods {}
+    for at in 0..all.len() {
+        let p: view Spot = all[at]
+        if p.land.guild.prefix.lower() != wanted && p.land.guild.name.lower() != wanted { continue }
+        who = "${p.land.guild.name} [${p.land.guild.prefix}]"
+        if p.land.runtime is .Some(live) && live.headquarters { hq = p.name.clone() }
+        sum.emeralds += p.land.resources.emeralds
+        sum.ore += p.land.resources.ore
+        sum.crops += p.land.resources.crops
+        sum.fish += p.land.resources.fish
+        sum.wood += p.land.resources.wood
+        let (conns, near): (u64, u64) = (0, 0)
+        for c in p.land.connections {
+            let to = known.lookup(c) ?? continue
+            if all[to].land.guild.uuid == p.land.guild.uuid { conns += 1 }
+        }
+        for n in around(all, known, at) { if all[n].land.guild.uuid == p.land.guild.uuid { near += 1 } }
+        t.rows.push(TableRow { name: p.name.clone(), values: [(1.0 + conns.to_f64() * 0.3) * (1.5 + near.to_f64() * 0.25), conns.to_f64(), near.to_f64(), days_since(p.land.acquired, now)] })
+    }
+    if t.rows.is_empty() { return Numbers {} }
+    t.title = "Strongest HQ spots of $who"
+    Numbers { head: "$who holds ${t.rows.len()} of ${all.len()} territories. HQ: $hq. They make ${makes(sum)} per hour before upgrades.", table: t }
+}
+
+pub fn territory(given: Input, now: u64) -> Numbers needs { World } fails { Trouble } {
+    let name = said_of(given.name, "name", 80)?
+    let all = lands()?
+    for at in 0..all.len() { if normal(all[at].name) == normal(name) { return Numbers { head: told_land(all, at, now) } } }
+    let guild = told_guild(all, name, now)
+    if guild.head != "" { return guild }
+    let found: Vec<u64> = []
+    for at in 0..all.len() { if fits(all[at].name, name) { found.push(at) } }
+    if found.len() == 1 { return Numbers { head: told_land(all, found[0], now) } }
+    if found.is_empty() { fail Trouble { why: "The map has no territory of that name, and no guild of that name holds land now. For the past use captures" } }
+    let names = [all[at].name.clone() for at in found]
+    names.truncate(MOST_FITTING)
+    Numbers { head: "Several territories fit: ${std.text.join(names, ", ")}. Take the one they mean, or ask." }
+}
+
+pub fn show_map(j: Job) -> str needs { Store } fails { Broken } {
+    run("INSERT OR REPLACE INTO files (message, name, body) VALUES (?, ?, '')", [text(j.asked.message), text(LIVE_MAP)])?
+    "The live territory map will be shown with your answer."
+}

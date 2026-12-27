@@ -1,0 +1,41 @@
+namespace builds
+
+pub struct Broken { pub why: str }
+
+// https://github.com/wynnbuilder/wynnbuilder.github.io/blob/master/ENCODING.md
+priv const LETTERS: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-"
+
+pub struct Bits { pub all: Vec<bool>, pub at: u64 }
+
+pub fn Bits.of(hash: str) -> Bits fails { Broken } {
+    let all: Vec<bool> = []
+    for n in 0..hash.len() {
+        let value = LETTERS.find("${hash[n..n + 1]}") ?? fail Broken { why: "The link has a character that WynnBuilder never writes" }
+        for bit in 0..6u64 { all.push(value >> bit & 1 == 1) }
+    }
+    Bits { all, at: 0 }
+}
+
+pub fn Bits.left(b: Bits) -> u64 { b.all.len() - b.at }
+
+pub fn Bits.take(mut b: Bits, size: u64) -> u64 fails { Broken } {
+    if b.left() < size { fail Broken { why: "The link ends in the middle of the build, so a part of it is missing" } }
+    let out: u64 = 0
+    for bit in 0..size { if b.all[b.at + bit] { out |= 1 << bit } }
+    b.at += size
+    out
+}
+
+pub fn put(mut out: Vec<bool>, value: u64, size: u64) { for bit in 0..size { out.push(value >> bit & 1 == 1) } }
+
+pub fn written(bits: Vec<bool>) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < bits.len() {
+        let value: u64 = 0
+        for bit in 0..6u64 { if at + bit < bits.len() && bits[at + bit] { value |= 1 << bit } }
+        out.push("${LETTERS[value..value + 1]}")
+        at += 6
+    }
+    out
+}

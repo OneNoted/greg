@@ -1,0 +1,54 @@
+namespace greg
+
+priv const CLOCK: u64 = 16
+
+priv fn instant(said: str) -> Option<u64> {
+    if said.len() != CLOCK || !std.text.is_ascii(said) { return .None }
+    let at = std.time.parse_rfc3339("${said[0..10]}T${said[11..CLOCK]}:00Z") catch { std.Malformed { .. } => return .None }
+    .Some((at.ns / 1_000_000).to_u64())
+}
+
+pub fn sent_at(id: str) -> u64 { ((std.num.parse_u64(id) ?? 0) >> 22) + DISCORD_EPOCH }
+
+pub fn with_clocks(said: str, now: u64) -> str {
+    let out: str = ""
+    let rest = said.clone()
+    while (try rest.split_once("{")) is .Ok(cut) {
+        out.push(cut.before)
+        let tail = cut.after.clone()
+        if (try tail.split_once("}")) is .Ok(inside) && instant(inside.before) is .Some(at) {
+            out.push("<t:${at / 1_000}:${if day_of(at)[0..10] == day_of(now)[0..10] { "t" } else { "f" }}>")
+            rest = inside.after.clone()
+        } else {
+            out.push("{")
+            rest = tail
+        }
+    }
+    out.push(rest)
+    out
+}
+
+priv const LATEST: u64 = 9_000_000_000
+
+priv fn seconds(said: str) -> Option<u64> {
+    let at = std.num.parse_u64(said.trim_matches(":tTdDfFsSR")) ?? return .None
+    if at < LATEST { .Some(at) } else { .None }
+}
+
+pub fn without_clocks(said: str) -> str {
+    let out: str = ""
+    let rest = said.clone()
+    while (try rest.split_once("<t:")) is .Ok(cut) {
+        out.push(cut.before)
+        let tail = cut.after.clone()
+        if (try tail.split_once(">")) is .Ok(inside) && seconds(inside.before) is .Some(at) {
+            out.push("{${day_of(at * 1_000)}}")
+            rest = inside.after.clone()
+        } else {
+            out.push("<t:")
+            rest = tail
+        }
+    }
+    out.push(rest)
+    out
+}

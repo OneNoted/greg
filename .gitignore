@@ -1,0 +1,7 @@
+/build/
+/.blood/
+/.wrangler/
+/.dev.vars*
+/node_modules
+.env
+/.logs/

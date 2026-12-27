@@ -1,0 +1,190 @@
+namespace greg
+
+@derive(std.Json)
+pub struct TableRow { pub name: str, pub values: Vec<f64> = [] }
+
+@derive(std.Json)
+priv struct Table { title: str, note: str = "", series: Vec<str>, rows: Vec<TableRow> = [], kind: str = "bars", is_whole: bool = false }
+
+priv struct Numbers { head: str = "", table: Table = Table { title: "", series: [] }, foot: str = "" }
+
+@derive(std.Json)
+priv struct Chart { title: str, note: str, kind: str, series: Vec<str>, rows: Vec<TableRow>, marked: str }
+
+priv struct Period { from: u64, to: u64, first: str, last: str, said: str }
+
+priv const MOST_ROWS: u64 = 25
+priv const MOST_LINES: u64 = 150
+priv const MOST_NAMES: u64 = 6
+priv const MOST_FILES: u64 = 3
+priv const MOST_TOLD: u64 = 40
+priv const LONGEST_FILE_NAME: u64 = 50
+priv const MOST_DRAWN: u64 = 120
+priv const DAYS_IN_A_CHART: u64 = 62
+
+priv fn stamp(ms: u64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: (ms / 1_000 * 1_000_000_000).to_i64() }) }
+
+priv fn date(ms: u64) -> str { "${stamp(ms)[..10]}" }
+
+priv fn ms_of(timestamp: str) -> u64 fails { Trouble } {
+    let at = std.time.parse_rfc3339(timestamp) catch { std.Malformed { .. } => fail Trouble { why: "Give days like 2026-12-01" } }
+    if at.ns < 0 { 0 } else { (at.ns / 1_000_000).to_u64() }
+}
+
+priv fn is_day(day: str) -> bool { day.len() == 10 && std.text.is_ascii(day) }
+
+priv fn figure(v: f64) -> str {
+    let tenths = (v.max(0.0) * 10.0).round().to_u64()
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+priv fn listed_names(name: Option<str>, otherwise: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in (name ?? "").split(",") {
+        let one = clipped(part.trim(), 60)
+        if one != "" && !out.contains(one) && out.len() < MOST_NAMES { out.push(one) }
+    }
+    if out.is_empty() && otherwise != "" { out.push(otherwise.clone()) }
+    out
+}
+
+priv fn period(given: Input, usual: u64, now: u64) -> Period needs { World } fails { Trouble } {
+    if given.season is .Some(n) {
+        let s = season_named(.Some(n))?
+        let (from, to) = (ms_of(s.start)?, std.num.min(ms_of(s.end)?, now))
+        return Period { from, to, first: date(from + HOUR_MS), last: date(to), said: "season $n" }
+    }
+    let (since, until) = ((given.since ?? "").trim(), (given.until ?? "").trim())
+    let to = if until == "" { now } else { std.num.min(ms_of("${until}T00:00:00Z")? + DAY_MS, now) }
+    let last = date(if to == now { now } else { to - DAY_MS })
+    if since != "" {
+        let from = ms_of("${since}T00:00:00Z")?
+        if from >= to { fail Trouble { why: "The end has to come after the start" } }
+        return Period { from, to, first: date(from), last: last.clone(), said: if to == now { "since ${date(from)}" } else { "${date(from)} to $last" } }
+    }
+    let days = given.days ?? usual
+    if days == 0 { return Period { from: 0, to, first: "", last: last.clone(), said: if to == now { "of all time" } else { "until $last" } } }
+    let from = to.saturating_sub(days * DAY_MS)
+    Period { from, to, first: date(if to == now { from + DAY_MS } else { from }), last: last.clone(), said: if to == now { "last $days days" } else { "$days days until $last" } }
+}
+
+priv fn by_first(a: TableRow, b: TableRow) -> std.Ordering {
+    for at in 0..std.num.min(a.values.len(), b.values.len()) {
+        if a.values[at] > b.values[at] { return .Less }
+        if a.values[at] < b.values[at] { return .Greater }
+    }
+    .Equal
+}
+
+priv fn ranked(mut t: Table, given: Input) -> str {
+    let is_upwards = (given.sort ?? "").trim().starts_with("-")
+    t.rows.sort_by { a, b => if is_upwards { by_first(b, a) } else { by_first(a, b) } }
+    let all = t.rows.len()
+    if !is_upwards { t.rows = t.rows.filter({ r => (r.values.get_cloned(0) ?? 0.0) > 0.0 }) }
+    let none = all - t.rows.len()
+    let more = t.rows.len()
+    t.rows.truncate(std.num.clamp(given.count ?? 10, 1, MOST_LINES))
+    more -= t.rows.len()
+    "${if more > 0 { "$more more follow. " } else { "" }}${if none > 0 { "$none ${if none == all { "in all" } else { "more" }} have 0 ${t.series[0].replace("_", " ")}. To name them rank by -${t.series[0].replace(" ", "_")}." } else { "" }}"
+}
+
+priv fn columns_first(all: [str], first: str) -> Vec<str> {
+    let out: Vec<str> = [first.clone()]
+    for name in all { if name != first { out.push("$name") } }
+    out
+}
+
+priv fn wanted_column(all: [str], given: Input) -> str {
+    let by = (given.sort ?? "").trim().trim_matches("-").lower().replace("twp", "wtp")
+    for name in all { if name == by { return "$name" } }
+    "${all[0]}"
+}
+
+priv fn shape_days(mut t: Table, given: Input) {
+    if (given.per ?? "") != "month" && t.rows.len() <= DAYS_IN_A_CHART {
+        for r in mut t.rows { if r.name.len() == 10 { r.name = "${r.name[5..]}" } }
+        return
+    }
+    let months: Vec<TableRow> = []
+    for r in t.rows {
+        let name = "${r.name[..std.num.min(r.name.len(), 7)]}"
+        if months.is_empty() || months[months.len() - 1].name != name { months.push(TableRow { name, values: [0.0 for _ in t.series] }) }
+        let last = months.len() - 1
+        for at in 0..r.values.len() { months[last].values[at] += r.values[at] }
+    }
+    t.rows = months
+}
+
+priv fn all_of(r: TableRow) -> f64 {
+    let all: f64 = 0.0
+    for v in r.values { all += v }
+    all
+}
+
+priv fn sums(t: Table) -> str {
+    let out: Vec<str> = []
+    for at in 0..t.series.len() {
+        let sum: f64 = 0.0
+        for r in t.rows { sum += r.values.get_cloned(at) ?? 0.0 }
+        out.push("${figure(sum)} ${t.series[at]}")
+    }
+    "${t.title}, ${t.note}. In all: ${std.text.join(out, ", ")}."
+}
+
+priv fn reported(j: Job, given: Input, f: Numbers) -> str needs { Store } fails { Broken } {
+    let t = f.table.clone()
+    for s in mut t.series { s = s.replace("_", " ") }
+    let lines: Vec<str> = []
+    if f.head != "" { lines.push(f.head.clone()) }
+    if !t.rows.is_empty() {
+        let rest = if t.kind == "bars" { ranked(mut t, given) } else { "" }
+        lines.push("${t.title}${if t.note == "" { "" } else { ", ${t.note}" }}")
+        let from = if t.kind == "bars" { 0 } else { t.rows.len().saturating_sub(MOST_TOLD) }
+        let is_stacked = t.is_whole && t.kind == "columns" && t.series.len() > 1
+        if !t.rows.is_empty() { lines.push("name | ${if is_stacked { "together | " } else { "" }}${std.text.join(t.series, " | ")}") }
+        for at in from..t.rows.len() { lines.push("${quiet(t.rows[at].name)} | ${if is_stacked { "${figure(all_of(t.rows[at]))} | " } else { "" }}${std.text.join([figure(v) for v in t.rows[at].values], " | ")}") }
+        if from > 0 { lines.push("$from earlier rows are left out here.") }
+        if rest != "" { lines.push(rest.trim()) }
+    }
+    if f.foot != "" { lines.push(f.foot.clone()) }
+    if (given.chart ?? false) && !t.rows.is_empty() && drawn(j, t)? { lines.push("This is shown as a picture under your answer. Don't mention the picture and don't list its numbers, say what stands out.") }
+    std.text.join(lines, "\n")
+}
+
+priv fn drawn(j: Job, t: Table) -> bool needs { Store } fails { Broken } {
+    let wide = if t.is_whole { t.series.len() } else { 1 }
+    let names = [p.n.clone() for p in players_of([j.asked.user.clone()], j.asked.server)?]
+    let c = Chart { title: clipped(t.title, 80), note: clipped(t.note, 120), kind: t.kind.clone(), series: t.series.slice(0, wide), rows: [], marked: "" }
+    let (from, to): (u64, u64) = if t.kind == "bars" { (0, std.num.min(t.rows.len(), MOST_ROWS)) } else { (t.rows.len().saturating_sub(MOST_DRAWN), t.rows.len()) }
+    for r in t.rows.slice(from, to) {
+        if names.contains(r.name) { c.marked = r.name.clone() }
+        c.rows.push(TableRow { name: r.name.clone(), values: r.values.slice(0, std.num.min(wide, r.values.len())) })
+    }
+    let name = file_name(t.title)
+    if number("SELECT count(*) FROM files WHERE message = ? AND name <> ?", [text(j.asked.message), text(name)])? >= MOST_FILES { return false }
+    run("INSERT OR REPLACE INTO files (message, name, body) VALUES (?, ?, ?)", [text(j.asked.message), text(name), text(std.json.encode(c))])?
+    true
+}
+
+priv fn file_name(title: str) -> str {
+    let out: str = ""
+    for c in title.lower().chars() { if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' { out.push_char(c) } else if out != "" && !out.ends_with("-") { out.push("-") } }
+    let name = "${out[..std.num.min(out.len(), LONGEST_FILE_NAME)]}".trim_matches("-")
+    "${if name == "" { "chart" } else { "$name" }}$DRAWN"
+}
+
+priv fn draw_chart(j: Job, given: Input) -> str needs { Store } fails { Broken, Trouble } {
+    let t = Table { title: said_of(given.title, "title", 80)?, note: clipped((given.text ?? "").trim(), 120), series: given.columns.clone(), kind: match (given.kind ?? "") { "columns" => "columns", "line" => "line", _ => "bars" }, is_whole: true }
+    for said in given.rows {
+        let row = said.rsplit_once(":") catch { std.NotFound { .. } => fail Trouble { why: "Give each row as name: number, such as Ada: 12" } }
+        let values: Vec<f64> = []
+        for one in row.after.split(",") { values.push(std.num.parse_f64(one.trim()) catch { std.Malformed { .. } => fail Trouble { why: "Give each row as name: number, without separators in the number" } }) }
+        t.rows.push(TableRow { name: clipped(row.before.trim(), 60), values })
+    }
+    if t.rows.is_empty() || t.rows.len() > MOST_TOLD { fail Trouble { why: "Give 1 to $MOST_TOLD rows" } }
+    let wide = t.rows[0].values.len()
+    if t.rows.any({ r => r.values.len() != wide }) || wide > 1 && t.series.len() != wide { fail Trouble { why: "Every row needs one number for each of the columns, and more than one column needs names" } }
+    if t.series.is_empty() { t.series.push(t.title.clone()) }
+    if !drawn(j, t)? { fail Trouble { why: "$MOST_FILES files are the most for one answer" } }
+    "The picture will be shown under your answer. Don't mention it and don't list its numbers, say what stands out."
+}

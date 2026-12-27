@@ -1,0 +1,2 @@
+#!/bin/sh
+exec wasm-ld "$@" -z stack-size=524288

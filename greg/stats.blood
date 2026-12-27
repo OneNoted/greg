@@ -1,0 +1,439 @@
+namespace greg
+
+priv const RAIDS: [(str, str); 5] = [("NOTG", "Nest of the Grootslangs"), ("NOL", "Orphion's Nexus of Light"), ("TCC", "The Canyon Colossus"), ("TNA", "The Nameless Anomaly"), ("WTP", "The Wartorn Palace")]
+
+priv fn wynncraft(path: str) -> Reply needs { World } fails { Trouble } {
+    let reply = one(Call { to: "wynncraft", path: path.clone() })
+    if reply.status == 404 || reply.status == 400 { fail Trouble { why: "Wynncraft doesn't know that name" } }
+    if !reply.is_fine() { fail Trouble { why: "The Wynncraft API does not answer just now (${reply.status})" } }
+    reply
+}
+
+priv fn sequoia(path: str) -> Reply needs { World } fails { Trouble } {
+    let reply = one(Call { to: "sequoia", path: path.clone() })
+    if !reply.is_fine() { fail Trouble { why: if reply.status == 404 { "Sequoia has nothing about that" } else { "The Sequoia backend does not answer just now (${reply.status})" } } }
+    reply
+}
+
+priv fn within(c: std.json.Cursor, path: [str]) -> Option<std.json.Cursor> {
+    if path.is_empty() { return .Some(c) }
+    within(c.field(path[0]) ?? return .None, path[1..])
+}
+
+priv fn number_at(c: std.json.Cursor, path: [str]) -> f64 { if within(c, path) is .Some(found) { found.as_f64() ?? 0.0 } else { 0.0 } }
+
+priv fn text_at(c: std.json.Cursor, path: [str]) -> str { if within(c, path) is .Some(found) { found.as_str() ?? "" } else { "" } }
+
+priv fn days_since(timestamp: str, now: u64) -> f64 {
+    let then = std.time.parse_rfc3339(timestamp) catch { std.Malformed { .. } => return 0.0 }
+    ((now.to_i64() - then.ns / 1_000_000).to_f64() / DAY_MS.to_f64()).max(0.0)
+}
+
+priv fn guild_path(name: str) -> str { if name.len() <= 4 { "guild/prefix/${escaped(name)}" } else { "guild/${escaped(name)}" } }
+
+priv fn metric(m: std.json.Cursor, by: str, now: u64) -> f64 {
+    match by {
+        "wars" => number_at(m, ["globalData", "wars"]),
+        "graids" => number_at(m, ["globalData", "currentGuildRaids", "total"]),
+        "raids" => number_at(m, ["globalData", "raids", "total"]),
+        "xp" => number_at(m, ["contributed"]),
+        "playtime" => number_at(m, ["globalData", "playtime"]),
+        "level" => number_at(m, ["globalData", "totalLevel"]),
+        "days_offline" => if text_at(m, ["server"]) != "" { 0.0 } else { days_since(text_at(m, ["lastJoin"]), now) },
+        "days_in_guild" => days_since(text_at(m, ["joined"]), now),
+        _ => {
+            for (short, long) in RAIDS { if short.lower() == by { return number_at(m, ["globalData", "currentGuildRaids", "list", "$long"]) } }
+            0.0
+        },
+    }
+}
+
+priv const OF_MEMBERS: [str; 13] = ["wars", "graids", "raids", "xp", "playtime", "level", "days_offline", "days_in_guild", "notg", "nol", "tcc", "tna", "wtp"]
+priv const OF_GUILDS: [str; 6] = ["wars", "raids", "level", "territories", "members", "online"]
+
+priv fn guild(name: str, given: Input, now: u64) -> Numbers needs { World } fails { Trouble } {
+    let reply = wynncraft("${guild_path(name)}?identifier=username")?
+    let g = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+    let first = wanted_column(OF_MEMBERS, given)
+    let series = columns_first(["wars", "graids", "days_offline"], first)
+    let t = Table { title: "${text_at(g, ["name"])} members by ${first.replace("_", " ")}", note: match first { "days_offline" | "days_in_guild" => "right now", _ => "all time" }, series: series.clone() }
+    let online: Vec<str> = []
+    let ranks = g.field("members") catch { std.json.Bad { .. } => fail Trouble { why: "Wynncraft doesn't know that guild" } }
+    while (ranks.next_field() catch { std.json.Bad { .. } => .None }) is .Some(rank) {
+        let people = rank.value
+        if (people.kind() catch { std.json.Bad { .. } => .Null }) != .Object { continue }
+        while (people.next_field() catch { std.json.Bad { .. } => .None }) is .Some(person) {
+            let who = person.key_str() catch { std.json.Bad { .. } => continue }
+            if text_at(person.value, ["server"]) != "" { online.push(who.clone()) }
+            t.rows.push(TableRow { name: who, values: [metric(person.value, s, now) for s in series] })
+        }
+    }
+    let head = "${text_at(g, ["name"])} [${text_at(g, ["prefix"])}], level ${figure(number_at(g, ["level"]))}, ${figure(number_at(g, ["territories"]))} territories, ${figure(number_at(g, ["wars"]))} wars, ${figure(number_at(g, ["raids"]))} guild raids, ${t.rows.len()} members, ${online.len()} online${if online.is_empty() { "" } else { ": ${std.text.join(online, ", ")}" }}"
+    Numbers { head, table: t }
+}
+
+priv fn guilds_side_by_side(names: Vec<str>, given: Input) -> Numbers needs { World } fails { Trouble } {
+    let first = wanted_column(OF_GUILDS, given)
+    let t = Table { title: "Guilds by $first", note: "right now", series: columns_first(OF_GUILDS, first) }
+    for g in several([guild_path(n) for n in names], names)? {
+        let c = std.json.Cursor.new(std.bytes.of_str(g.body).view_of())
+        t.rows.push(TableRow { name: "${text_at(c, ["name"])} [${text_at(c, ["prefix"])}]", values: [if s == "members" { number_at(c, ["members", "total"]) } else { number_at(c, ["$s"]) } for s in t.series] })
+    }
+    Numbers { table: t }
+}
+
+priv fn several(paths: Vec<str>, names: Vec<str>) -> Vec<Reply> needs { World } fails { Trouble } {
+    let replies = World.send([Call { to: "wynncraft", path: p.clone() } for p in paths])
+    for at in 0..replies.len() { if !replies[at].is_fine() { fail Trouble { why: if replies[at].status is 400 | 404 { "Wynncraft doesn't know ${names[at]}" } else { "The Wynncraft API does not answer just now (${replies[at].status})" } } } }
+    replies
+}
+
+@derive(std.Json)
+priv struct Day { day: str = "", playtime_hours: f64 = 0.0, wars: f64 = 0.0, raids: f64 = 0.0, war_points: f64 = 0.0 }
+
+@derive(std.Json)
+priv struct Series { days: Vec<Day> = [] }
+
+priv fn series_of(uuid: str, first: str, last: str) -> Call { Call { to: "sequoia", path: "public/stats/player-progress-series?player=$uuid&from=$first&to=$last" } }
+
+priv fn last_week(uuid: str, now: u64) -> Call { series_of(uuid, date(now - 6 * DAY_MS), date(now)) }
+
+priv fn is_uuid(name: str) -> bool { name.len() == 36 && !std.bytes.of_str(name).any({ c => !std.text.is_ascii_hexdigit(c) && c != '-' }) }
+
+priv const NO_DAYS: str = "\nThere are no numbers for single days or weeks of this player."
+priv const A_DAY_OF_HOURS: f64 = 24.0
+
+priv fn Day.is_booked_late(d: Day) -> bool { d.playtime_hours >= A_DAY_OF_HOURS }
+
+priv const FIRST_RECORDS: str = "2026-03-05"
+
+priv fn booked_late(uuid: str, d: Day) -> str needs { World } {
+    let before: str = ""
+    for k in (one(series_of(uuid, FIRST_RECORDS, d.day)).read<Series>() catch { Trouble { .. } => Series {} }).days { if k.day < d.day { before = k.day.clone() } }
+    "The record has nothing between ${if before == "" { "their first day" } else { before }} and ${d.day}, why is unknown. ${figure(d.wars)} wars and ${figure(d.raids)} raids happened somewhere in that gap and are booked on ${d.day} in one lump, so they are left out here"
+}
+
+priv fn lately(uuid: str, reply: Reply, now: u64) -> str needs { World } {
+    let days = (reply.read<Series>() catch { Trouble { .. } => return "" }).days
+    if days.is_empty() { return NO_DAYS.clone() }
+    let (week, today) = (Day {}, Day {})
+    let (gap, is_today_known): (str, bool) = ("", true)
+    for d in days {
+        if d.is_booked_late() {
+            gap = " ${booked_late(uuid, d)}."
+            if d.day == date(now) { is_today_known = false }
+            continue
+        }
+        week.playtime_hours += d.playtime_hours
+        week.wars += d.wars
+        week.raids += d.raids
+        if d.day == date(now) { today = d.clone() }
+    }
+    "\nLast 7 days: ${figure(week.playtime_hours)} hours played, ${figure(week.wars)} wars, ${figure(week.raids)} raids.${if is_today_known { " Today so far: ${figure(today.playtime_hours)} hours, ${figure(today.wars)} wars, ${figure(today.raids)} raids." } else { "" }}$gap"
+}
+
+@derive(std.Json)
+priv struct Past { @std.Json(rename: "guildHistory") guilds: Option<Vec<str>> = .None }
+
+@derive(std.Json)
+priv struct Named { name: str = "", prefix: str = "" }
+
+priv const MOST_PAST: u64 = 6
+
+priv fn past_guilds(body: str) -> str needs { Store, World } fails { Broken } {
+    let past = std.json.decode<Past>(body) catch { std.json.Bad { .. } => return "" }
+    let all = past.guilds ?? return ""
+    if all.len() < 2 { return "" }
+    let ids = all.slice(all.len() - std.num.min(all.len(), MOST_PAST), all.len())
+    let unknown: Vec<str> = []
+    for id in ids { if number("SELECT count(*) FROM kept WHERE key = 'guild:' || ?", [text(id)])? == 0 && is_uuid(id) { unknown.push(id.clone()) } }
+    let replies = World.send([Call { to: "wynncraft", path: "guild/uuid/$id" } for id in unknown])
+    for at in 0..replies.len() {
+        let g = replies[at].read<Named>() catch { Trouble { .. } => continue }
+        run("INSERT OR REPLACE INTO kept (key, value) VALUES ('guild:' || ?, ?)", [text(unknown[at]), text("${g.name} [${g.prefix}]")])?
+    }
+    let names: Vec<str> = []
+    for id in ids { for r in Store.rows("SELECT value FROM kept WHERE key = 'guild:' || ?", [text(id)])? { names.push(r.text(0)) } }
+    if names.is_empty() { "" } else { "\nGuilds so far, oldest first: ${std.text.join(names, ", ")}${if all.len() > MOST_PAST { " and ${all.len() - MOST_PAST} before" } else { "" }}." }
+}
+
+pub fn player(j: Job, wanted: str, now: u64) -> Numbers needs { Store, World } fails { Broken, Trouble } {
+    let calls: Vec<Call> = [Call { to: "wynncraft", path: "player/${escaped(wanted)}" }]
+    if is_uuid(wanted) { calls.push(last_week(wanted, now)) }
+    let replies = World.send(calls)
+    let reply = replies[0]
+    if reply.status == 404 || reply.status == 400 { fail Trouble { why: "Wynncraft doesn't know that name" } }
+    if !reply.is_fine() { fail Trouble { why: "The Wynncraft API does not answer just now (${reply.status})" } }
+    let p = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+    let who = text_at(p, ["username"])
+    if who == "" { fail Trouble { why: "Several players have that name, or none does" } }
+    if is_hidden(p) {
+        let where_now = text_at(p, ["guild", "name"])
+        return Numbers { head: "$who hides their stats in the settings of Wynncraft, so wars, raids, level and hours are unknown, not 0. ${if where_now == "" { "They show no guild" } else { "${text_at(p, ["guild", "rank"]).lower()} of $where_now" }}. They can change that in the settings of their Wynncraft account." }
+    }
+    let week = lately(text_at(p, ["uuid"]), if replies.len() > 1 { replies[1].clone() } else { one(last_week(text_at(p, ["uuid"]), now)) }, now)
+    let server = text_at(p, ["server"])
+    let guild = text_at(p, ["guild", "name"])
+    let left = text_at(p, ["lastJoin"])
+    let seen = if server != "" { "playing right now on $server" } else if left == "" { "hides when they play" } else { "not playing now, last on ${figure(days_since(left, now))} days ago" }
+    let is_asker = players_of([j.asked.user.clone()], j.asked.server)?.any({ k => k.u == text_at(p, ["uuid"]) })
+    let head = "Minecraft name $who${if is_asker { " (this is the asker, nobody else)" } else { "" }}, $seen, ${if guild == "" { "no guild" } else { "${text_at(p, ["guild", "rank"]).lower()} of $guild" }}$week\nAll time: ${figure(number_at(p, ["playtime"]))} hours since ${when(text_at(p, ["firstJoin"]))}, total level ${figure(number_at(p, ["globalData", "totalLevel"]))}, ${figure(number_at(p, ["globalData", "wars"]))} wars, ${figure(number_at(p, ["globalData", "raids", "total"]))} raids of which ${figure(number_at(p, ["globalData", "guildRaids", "total"]))} graids, ${figure(number_at(p, ["globalData", "dungeons", "total"]))} dungeons, ${figure(number_at(p, ["globalData", "completedQuests"]))} quests, ${figure(number_at(p, ["globalData", "mobsKilled"]))} mobs killed${past_guilds(reply.body)?}"
+    let t = Table { title: "Raids of $who", note: "all time", series: ["raids", "graids"] }
+    for (short, long) in RAIDS { t.rows.push(TableRow { name: "$short", values: [number_at(p, ["globalData", "raids", "list", "$long"]), number_at(p, ["globalData", "guildRaids", "list", "$long"])] }) }
+    Numbers { head, table: t }
+}
+
+priv const OF_PLAYERS: [str; 5] = ["wars", "raids", "graids", "playtime", "level"]
+
+priv fn where_of(what: str) -> Vec<str> {
+    match what { "playtime" => ["playtime"], "raids" => ["globalData", "raids", "total"], "graids" => ["globalData", "guildRaids", "total"], "level" => ["globalData", "totalLevel"], _ => ["globalData", "wars"] }
+}
+
+priv fn is_hidden(p: std.json.Cursor) -> bool { if within(p, ["restrictions", "mainAccess"]) is .Some(found) { found.as_bool() ?? false } else { false } }
+
+priv fn players_side_by_side(j: Job, names: Vec<str>, given: Input) -> Numbers needs { Store, World } fails { Broken, Trouble } {
+    let first = wanted_column(OF_PLAYERS, given)
+    let t = Table { title: "Players by $first", note: "all time", series: columns_first(OF_PLAYERS, first) }
+    let (paths, hidden): (Vec<str>, Vec<str>) = ([], [])
+    for n in names { paths.push("player/${escaped(wanted_player(j, n)?)}") }
+    for reply in several(paths, names)? {
+        let p = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+        if is_hidden(p) { hidden.push(text_at(p, ["username"])); continue }
+        t.rows.push(TableRow { name: text_at(p, ["username"]), values: [number_at(p, where_of(s)) for s in t.series] })
+    }
+    Numbers { table: t, foot: if hidden.is_empty() { "" } else { "${std.text.join(hidden, ", ")} hide their stats, so nothing is known about them." } }
+}
+
+priv fn wanted_player(j: Job, name: str) -> str needs { Store, World } fails { Broken, Trouble } {
+    if name == "" { fail Trouble { why: "Say whom you mean. For the asker give their id, ${j.asked.user}" } }
+    let id = name.trim_matches("<@!>")
+    if is_id(id) { account(j, id)?.u } else { name.clone() }
+}
+
+priv const OF_DAYS: [str; 4] = ["wars", "raids", "playtime", "war_points"]
+
+priv fn Day.of(d: Day, what: str) -> f64 { match what { "playtime" => d.playtime_hours, "wars" => d.wars, "raids" => d.raids, _ => d.war_points } }
+
+priv fn progress(j: Job, names: Vec<str>, given: Input, now: u64) -> Numbers needs { Store, World } fails { Broken, Trouble } {
+    let p = period(given, 14, now)?
+    if names.is_empty() { let _ = wanted_player(j, "")? }
+    let wanted: Vec<str> = []
+    for n in names { wanted.push(wanted_player(j, n)?) }
+    let hidden: Vec<str> = []
+    let found = several(["player/${escaped(w)}" for w in wanted], names)?
+    for at in 0..wanted.len() {
+        let c = std.json.Cursor.new(std.bytes.of_str(found[at].body).view_of())
+        wanted[at] = text_at(c, ["uuid"])
+        if is_hidden(c) { hidden.push(names[at].clone()) }
+    }
+    let first = wanted_column(OF_DAYS, given)
+    let is_one = names.len() == 1
+    let t = Table { title: if is_one { "${first.replace("_", " ")} per day" } else { "${first.replace("_", " ")} compared" }, note: p.said.clone(), series: if is_one { columns_first(OF_DAYS, first) } else { names.clone() }, kind: if is_one { "columns" } else { "line" }, is_whole: !is_one }
+    let replies = World.send([series_of(w, p.first, p.last) for w in wanted])
+    let (without, late): (Vec<str>, Vec<str>) = ([], [])
+    let gone: Vec<u64> = []
+    for at in 0..replies.len() {
+        if hidden.contains(names[at]) { gone.push(at); continue }
+        let counted: u64 = 0
+        for d in replies[at].read<Series>()?.days {
+            if !is_day(d.day) { continue }
+            if d.is_booked_late() { late.push("${names[at]}: ${booked_late(wanted[at], d)}"); continue }
+            let row = t.rows.find_index({ r => r.name == d.day }) ?? t.rows.len()
+            if row == t.rows.len() { t.rows.push(TableRow { name: d.day.clone(), values: [0.0 for _ in t.series] }) }
+            if is_one { t.rows[row].values = [d.of(s) for s in t.series] } else { t.rows[row].values[at] = d.of(first) }
+            counted += 1
+        }
+        if counted == 0 { without.push(names[at].clone()); gone.push(at) }
+    }
+    if !is_one {
+        t.series = [t.series[at].clone() for at in 0..t.series.len() if !gone.contains(at)]
+        for r in mut t.rows { r.values = [r.values[at] for at in 0..r.values.len() if !gone.contains(at)] }
+    }
+    let nothing = "${if late.is_empty() { "" } else { "${std.text.join(late, ". ")}. " }}${if without.is_empty() { "" } else { "There are no numbers for single days of ${std.text.join(without, ", ")} in that time. That says nothing about how much they did" }}${if hidden.is_empty() { "" } else { "${std.text.join(hidden, ", ")} hide their stats, so nothing may be said about them" }}"
+    if t.rows.is_empty() { fail Trouble { why: nothing } }
+    t.rows.sort_by { a, b => a.name.cmp(b.name) }
+    shape_days(mut t, given)
+    Numbers { head: "${if is_one { "${names[0]}: " } else { "" }}${sums(t)}", foot: "Days are in UTC, and today is not over.${if nothing == "" { "" } else { " $nothing." }}", table: t }
+}
+
+@derive(std.Json)
+priv struct Active { player_name: str = "", playtime_hours: f64 = 0.0, wars: f64 = 0.0, raids: f64 = 0.0, war_points: f64 = 0.0, raids_by_type: Map<str, f64> = Map.new() }
+
+@derive(std.Json)
+priv struct Activity { members: Vec<Active> = [] }
+
+priv const OF_ACTIVITY: [str; 9] = ["playtime", "wars", "raids", "war_points", "notg", "nol", "tcc", "tna", "wtp"]
+
+priv fn Active.of(m: Active, what: str) -> f64 {
+    for (short, long) in RAIDS { if short.lower() == what { return m.raids_by_type.lookup("$long") ?? 0.0 } }
+    match what { "playtime" => m.playtime_hours, "wars" => m.wars, "raids" => m.raids, _ => m.war_points }
+}
+
+priv fn activity(given: Input, now: u64) -> Numbers needs { World } fails { Trouble } {
+    let p = period(given, 7, now)?
+    let found = sequoia("public/stats/member-progress?from=${p.first}&to=${p.last}")?.read<Activity>()?
+    let first = wanted_column(OF_ACTIVITY, given)
+    let t = Table { title: "Sequoia members by ${first.replace("_", " ")}", note: p.said.clone(), series: columns_first(["playtime", "wars", "raids"], first) }
+    for m in found.members { t.rows.push(TableRow { name: m.player_name.clone(), values: [m.of(s) for s in t.series] }) }
+    Numbers { head: "All ${found.members.len()} members together. ${sums(t)}", table: t }
+}
+
+@derive(std.Json)
+priv struct Gain { guild_name: Option<str> = .None, prefix: Option<str> = .None, username: Option<str> = .None, guild_prefix: Option<str> = .None, raids_gained: f64 = 0.0, value: f64 = 0.0 }
+
+@derive(std.Json)
+priv struct Gains { entries: Vec<Gain> = [] }
+
+priv fn gains(of_players: bool, given: Input) -> Numbers needs { World } fails { Trouble } {
+    let by = (given.sort ?? "").trim().lower()
+    let days = std.num.clamp(given.days ?? 7, 1, 365)
+    if by.starts_with("-") { fail Trouble { why: "This list only has the most active ones, so there is no lowest first" } }
+    let measure = if by == "wars" { "wars" } else if by == "playtime" && of_players { "playtime" } else { "raids" }
+    let span = if of_players { if days <= 1 { 1 } else if days <= 10 { 7 } else { 30 } } else { days }
+    let found = sequoia(if of_players { "public/global/player-rankings?metric=$measure&range=${span}d" } else { "public/global/guild-${if measure == "wars" { "war" } else { "raid" }}-rankings?range=${span}d" })?.read<Gains>()?
+    let t = Table { title: "${if of_players { "Players" } else { "Guilds" }} by $measure", note: "all of Wynncraft, last ${if span == 1 { "24 hours" } else { "$span days" }}", series: ["$measure"] }
+    for e in found.entries {
+        let tag: str = if of_players { e.guild_prefix.clone() ?? "" } else { e.prefix.clone() ?? "" }
+        let name: str = if of_players { e.username.clone() ?? "somebody" } else { e.guild_name.clone() ?? "somebody" }
+        t.rows.push(TableRow { name: if tag == "" { name } else { "$name [$tag]" }, values: [if of_players { e.value } else { e.raids_gained }] })
+    }
+    Numbers { table: t }
+}
+
+priv fn spaced(kind: str) -> str {
+    let out: str = ""
+    for c in kind.chars() { if c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' && !out.ends_with(" ") && !(out.len() > 0 && out.byte(out.len() - 1) <= '9') { out.push(" ") }; out.push_char(c) }
+    let said = out.lower()
+    "${"${said[..1]}".upper()}${said[1..]}"
+}
+
+priv fn leaderboard(kind: str, given: Input) -> Numbers needs { World } fails { Trouble } {
+    if kind == "" || std.bytes.of_str(kind).any({ c => !std.text.is_ascii_alnum(c) }) { fail Trouble { why: "Give the leaderboard, such as guildWars or namelessCompletion" } }
+    let reply = wynncraft("leaderboards/$kind?resultLimit=${std.num.clamp(given.count ?? 10, 1, MOST_ROWS)}")?
+    let board = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+    let measure = match kind { "guildLevel" => "level", "guildTerritories" => "territories", "guildWars" => "wars", _ => "score" }
+    let t = Table { title: spaced(kind), note: "leaderboard of all Wynncraft", series: ["$measure"] }
+    while (board.next_field() catch { std.json.Bad { .. } => .None }) is .Some(place) {
+        let prefix = text_at(place.value, ["prefix"])
+        let name = text_at(place.value, ["name"])
+        let value = number_at(place.value, ["$measure"])
+        if value == 0.0 { value = number_at(place.value, ["metaScore"]) }
+        t.rows.push(TableRow { name: if prefix == "" { name } else { "$name [$prefix]" }, values: [value] })
+    }
+    Numbers { table: t }
+}
+
+priv fn seasons(names: Vec<str>, now: u64) -> Numbers needs { World } fails { Trouble } {
+    let t = Table { title: "", series: [], kind: "line", is_whole: true }
+    let known: Vec<(u64, u64, f64)> = []
+    for reply in several([guild_path(n) for n in names], names)? {
+        let g = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+        let all = g.field("seasonRanks") catch { std.json.Bad { .. } => fail Trouble { why: "There are no seasons for ${text_at(g, ["name"])}" } }
+        while (all.next_field() catch { std.json.Bad { .. } => .None }) is .Some(s) { known.push((std.num.parse_u64(s.key_str() catch { std.json.Bad { .. } => continue }) ?? continue, t.series.len(), number_at(s.value, ["rating"]))) }
+        t.series.push(text_at(g, ["name"]))
+    }
+    known.sort_by { a, b => a.0.cmp(b.0) }
+    for (n, at, rating) in known {
+        if t.rows.is_empty() || t.rows[t.rows.len() - 1].name != "S$n" { t.rows.push(TableRow { name: "S$n", values: [0.0 for _ in t.series] }) }
+        let last = t.rows.len() - 1
+        t.rows[last].values[at] = rating
+    }
+    if t.rows.is_empty() { fail Trouble { why: "They have played no season yet" } }
+    let last = known[known.len() - 1].0
+    let foot: str = ""
+    if t.rows.len() > 1 && !is_over(last, now) {
+        let end = t.rows.len() - 1
+        foot = "S$last is still running and not in the table. So far: ${std.text.join(["${t.series[at]} ${thousands(t.rows[end].values[at])}" for at in 0..t.series.len()], ", ")}."
+        t.rows.truncate(end)
+    }
+    t.title = "Season rating of ${std.text.join(t.series, " and ")}"
+    t.note = "${t.rows[0].name} to ${t.rows[t.rows.len() - 1].name}"
+    Numbers { table: t, foot }
+}
+
+priv fn territory_map() -> Numbers needs { World } fails { Trouble } {
+    let reply = wynncraft("guild/list/territory")?
+    let all = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+    let held: Map<str, f64> = Map.new()
+    let bases: Map<str, str> = Map.new()
+    while (all.next_field() catch { std.json.Bad { .. } => .None }) is .Some(place) {
+        let owner = "${text_at(place.value, ["guild", "name"])} [${text_at(place.value, ["guild", "prefix"])}]"
+        held.insert(owner.clone(), (held.lookup(owner) ?? 0.0) + 1.0)
+        let base = text_at(place.value, ["guild", "hq"])
+        if base != "" { bases.insert(owner, base) }
+    }
+    let t = Table { title: "Territories by guild", note: "right now", series: ["territories"] }
+    held.for_each { name, n => t.rows.push(TableRow { name: name.clone(), values: [n] }) }
+    let homes: Vec<str> = []
+    bases.for_each { name, base => if homes.len() < MOST_ROWS { homes.push("$name $base") } }
+    Numbers { table: t, foot: "HQs: ${std.text.join(homes, ", ")}" }
+}
+
+@derive(std.Json)
+priv struct RaidCount { raid_name: str, count: f64 = 0.0 }
+
+@derive(std.Json)
+priv struct RaidDay { day: str, raid_counts: Vec<RaidCount> = [] }
+
+@derive(std.Json)
+priv struct RaidGuild { guild_name: str, days: Vec<RaidDay> = [] }
+
+@derive(std.Json)
+priv struct RaidActivity { entries: Vec<RaidGuild> = [] }
+
+priv fn full_name(name: str) -> str needs { World } fails { Trouble } { if name.lower() == "seq" { "Sequoia" } else if name.len() <= 4 { text_at(std.json.Cursor.new(std.bytes.of_str(wynncraft(guild_path(name))?.body).view_of()), ["name"]) } else { name.clone() } }
+
+priv fn graids(names: Vec<str>, given: Input, now: u64) -> Numbers needs { World } fails { Trouble } {
+    let p = period(given, 14, now)?
+    let wanted: Vec<str> = []
+    for n in names { wanted.push(full_name(n)?) }
+    let found = sequoia("public/season/raid-activity?guild_names=${escaped(std.text.join(wanted, ","))}&from=${escaped("${p.first}T00:00:00Z")}&to=${escaped(stamp(p.to))}")?.read<RaidActivity>()?
+    if found.entries.is_empty() { fail Trouble { why: "Sequoia has no raid log of that guild in that time. It starts on 2026-03-05" } }
+    let is_one = found.entries.len() == 1
+    let t = Table { title: "Guild raids of ${std.text.join([e.guild_name.clone() for e in found.entries], ", ")}", note: p.said.clone(), series: if is_one { ["${r.0}" for r in RAIDS] } else { [e.guild_name.clone() for e in found.entries] }, kind: if is_one { "columns" } else { "line" }, is_whole: true }
+    for at in 0..found.entries.len() {
+        for d in found.entries[at].days {
+            if !is_day(d.day) { continue }
+            let row = t.rows.find_index({ r => r.name == d.day }) ?? t.rows.len()
+            if row == t.rows.len() { t.rows.push(TableRow { name: d.day.clone(), values: [0.0 for _ in t.series] }) }
+            for c in d.raid_counts { if is_one { for i in 0..RAIDS.len() { if c.raid_name == RAIDS[i].1 { t.rows[row].values[i] += c.count } } } else { t.rows[row].values[at] += c.count } }
+        }
+    }
+    t.rows.sort_by { a, b => a.name.cmp(b.name) }
+    shape_days(mut t, given)
+    let all: f64 = 0.0
+    for r in t.rows { all += all_of(r) }
+    Numbers { head: "${sums(t)}${if is_one { " That makes ${figure(all)} together." } else { "" }}", foot: "Days are in UTC, and today is not over.", table: t }
+}
+
+priv fn days_or_all_time(j: Job, names: Vec<str>, given: Input, now: u64) -> Numbers needs { Store, World } fails { Broken, Trouble } {
+    let why = try { return progress(j, names, given, now)? } catch {
+        Trouble { why } => why,
+        Broken { why } => fail Broken { why },
+    }
+    let all = if names.len() > 1 { players_side_by_side(j, names, given)? } else { player(j, wanted_player(j, names[0])?, now)? }
+    Numbers { head: "$why. So this is all time:\n${all.head}", ..all }
+}
+
+priv fn stats(j: Job, given: Input, now: u64) -> Numbers needs { Store, World } fails { Broken, Trouble } {
+    let people = listed_names(given.name, "")
+    let guilds_named = listed_names(given.name, "SEQ")
+    let has_period = given.season is .Some(_) || given.days is .Some(_) || (given.since ?? "") != "" || (given.until ?? "") != ""
+    let is_about_somebody = !people.is_empty() && !people.any({ n => n.lower() is "seq" | "sequoia" })
+    match (given.what ?? "") {
+        "player" if has_period && !people.is_empty() => days_or_all_time(j, people, given, now)?,
+        "activity" if is_about_somebody => days_or_all_time(j, people, given, now)?,
+        "guild" => if guilds_named.len() > 1 { guilds_side_by_side(guilds_named, given)? } else { guild(guilds_named[0], given, now)? },
+        "player" => if people.len() > 1 { players_side_by_side(j, people, given)? } else { player(j, wanted_player(j, if people.is_empty() { "" } else { people[0].clone() })?, now)? },
+        "progress" => progress(j, people, given, now)?,
+        "activity" => activity(given, now)?,
+        "guild_gains" => gains(false, given)?,
+        "player_gains" => gains(true, given)?,
+        "leaderboard" => leaderboard(if people.is_empty() { "" } else { people[0].clone() }, given)?,
+        "seasons" => seasons(guilds_named, now)?,
+        "season_places" => season_places(given, now)?,
+        "map" => territory_map()?,
+        "graids" => graids(guilds_named, given, now)?,
+        _ => fail Trouble { why: "Pick one of guild, activity, player, progress, guild_gains, player_gains, leaderboard, seasons, season_places, map, graids" },
+    }
+}

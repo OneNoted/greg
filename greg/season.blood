@@ -1,0 +1,153 @@
+namespace greg
+
+@derive(std.Json)
+priv struct Finish { place: u64, uuid: str, name: str, score: u64 }
+
+priv const TOP: u64 = 10
+priv const STILL_OPEN: u64 = 2
+priv const BOARD: str = "guildSeason"
+
+priv fn finishes(reply: Reply) -> Vec<Finish> {
+    let out: Vec<Finish> = []
+    let board = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+    while (board.next_field() catch { std.json.Bad { .. } => .None }) is .Some(place) { out.push(Finish { place: std.num.parse_u64(place.key_str() catch { std.json.Bad { .. } => continue }) ?? continue, uuid: text_at(place.value, ["uuid"]), name: "${text_at(place.value, ["name"])} [${text_at(place.value, ["prefix"])}]", score: number_at(place.value, ["score"]).max(0.0).to_u64() }) }
+    out.sort_by { a, b => a.place.cmp(b.place) }
+    out
+}
+
+priv fn all_seasons() -> Map<str, Season> needs { World } fails { Trouble } {
+    let reply = one(Call { to: "wynncraft", path: "guild/seasons" })
+    if !reply.is_fine() { fail Trouble { why: "The Wynncraft API does not answer just now (${reply.status})" } }
+    reply.read<Map<str, Season>>()?
+}
+
+priv fn season_named(n: Option<u64>) -> Season needs { World } fails { Trouble } {
+    let all = all_seasons()?
+    let last: u64 = 0
+    for key in all.keys() { last = std.num.max(last, std.num.parse_u64(key) ?? 0) }
+    let wanted = n ?? last
+    let found = (all.get_view("$wanted") ?? fail Trouble { why: "There are only the seasons 0 to $last" }).to_owned()
+    Season { number: wanted, ..found }
+}
+
+pub fn learn_season(now: u64) needs { Store, World } fails { Broken } {
+    let s = season_named(.None) catch { Trouble { .. } => return }
+    let is_done = (ms_of(s.end) catch { Trouble { .. } => return }) <= now
+    run("INSERT OR REPLACE INTO kept (key, value) VALUES ('running', ?)", [text(if is_done { "Guild season ${s.number} ended on ${when(s.end)}, and no other is running." } else { "Guild season ${s.number} is running, until ${when(s.end)}." })])?
+}
+
+pub fn running_season() -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT value FROM kept WHERE key = 'running'", [])?
+    if rows.is_empty() { "" } else { rows[0].text(0) }
+}
+
+priv fn is_over(n: u64, now: u64) -> bool needs { World } {
+    let s = season_named(.Some(n)) catch { Trouble { .. } => return false }
+    (ms_of(s.end) catch { Trouble { .. } => return false }) <= now
+}
+
+priv const PLACES: [str; 4] = ["1st", "2nd", "3rd", "top 10"]
+
+priv fn short_of(f: Finish) -> str { if (try f.name.rsplit_once(" [")) is .Ok(cut) { "${cut.after.trim_matches("]")}" } else { f.name.clone() } }
+
+priv fn season_boards(last: u64) -> Vec<Vec<Finish>> needs { Store, World } fails { Broken, Trouble } {
+    let boards: Vec<Vec<Finish>> = [[] for _ in 0..=last]
+    let missing: Vec<u64> = []
+    for n in 0..=last {
+        let rows = Store.rows("SELECT value FROM kept WHERE key = 'season:' || ?", [text("$n")])?
+        if !rows.is_empty() { boards[n] = std.json.decode<Vec<Finish>>(rows[0].text(0)) catch { std.json.Bad { .. } => [] } }
+        if boards[n].is_empty() { missing.push(n) }
+    }
+    let replies = World.send([Call { to: "wynncraft", path: "leaderboards/$BOARD$n?resultLimit=$TOP" } for n in missing])
+    let gaps: u64 = 0
+    for at in 0..missing.len() {
+        let n = missing[at]
+        if at < replies.len() && replies[at].is_fine() { boards[n] = finishes(replies[at]) }
+        if boards[n].is_empty() { gaps += 1 } else if n + STILL_OPEN <= last { run("INSERT OR REPLACE INTO kept (key, value) VALUES ('season:' || ?, ?)", [text("$n"), text(std.json.encode(boards[n]))])? }
+    }
+    if gaps > 0 { fail Trouble { why: "Wynncraft lets me read only so many seasons a minute, and $gaps are still missing. The others are saved, so it works in a minute. Tell them that, and give no number" } }
+    boards
+}
+
+priv fn duel(boards: Vec<Vec<Finish>>, of: (u64, u64)) -> str { "S${of.0}, ${boards[of.0][0].name} ahead of ${boards[of.0][1].name} by ${thousands(of.1.to_f64())} SR" }
+
+priv fn season_places(given: Input, now: u64) -> Numbers needs { Store, World } fails { Broken, Trouble } {
+    let last: u64 = 0
+    for kind in wynncraft("leaderboards/types")?.read<Vec<str>>()? { if kind.starts_with(BOARD) { last = std.num.max(last, std.num.parse_u64(kind.replace(BOARD, "")) ?? 0) } }
+    let boards = season_boards(last)?
+    let done = if is_over(last, now) { last } else { last.saturating_sub(1) }
+    let first = wanted_column(PLACES, given)
+    let title = match first { "2nd" => "Most second places", "3rd" => "Most third places", "top 10" => "Most top ten finishes", _ => "Most guild seasons won" }
+    let t = Table { title: title.clone(), note: "guild seasons 0 to $done", series: columns_first(PLACES, first) }
+    let (guilds, winners): (Vec<Finish>, Vec<str>) = ([], [])
+    let gaps: Vec<(u64, u64)> = []
+    for n in 0..=done {
+        for place in 0..boards[n].len() {
+            let f: view Finish = boards[n][place]
+            let at = guilds.find_index({ g => g.uuid == f.uuid }) ?? guilds.len()
+            if at == guilds.len() { guilds.push(f.to_owned()); t.rows.push(TableRow { name: "", values: [0.0, 0.0, 0.0, 0.0] }) }
+            t.rows[at].name = f.name.clone()
+            for i in 0..t.series.len() { if t.series[i] == "top 10" || place < 3 && t.series[i] == PLACES[place] { t.rows[at].values[i] += 1.0 } }
+        }
+        winners.push("S$n ${short_of(boards[n][0])}")
+        if boards[n].len() < 2 { continue }
+        gaps.push((n, boards[n][0].score.saturating_sub(boards[n][1].score)))
+    }
+    let foot = "Winners: ${std.text.join(winners, ", ")}."
+    gaps.sort_by { a, b => a.1.cmp(b.1) }
+    if !gaps.is_empty() { foot.push("\nClosest finishes: ${std.text.join([duel(boards, g) for g in gaps.slice(0, std.num.min(gaps.len(), 3))], "; ")}. Clearest: ${duel(boards, gaps[gaps.len() - 1])}.") }
+    if done < last { foot.push("\nS$last is still running, so it counts nowhere here and nobody has won it yet. ${boards[last][0].name} leads it with ${thousands(boards[last][0].score.to_f64())} SR.") }
+    Numbers { table: t, foot }
+}
+
+// https://wynncraft.wiki.gg/wiki/Guild_Seasons#Holding
+priv const SHARES: [f64; 22] = [3.0, 2.0, 1.0, 0.9, 0.8, 0.75, 0.75, 0.7, 0.7, 0.65, 0.65, 0.6, 0.6, 0.55, 0.55, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2]
+
+@derive(std.Json)
+priv struct Season { @std.Json(rename: "startDate") start: str, @std.Json(rename: "endDate") end: str, @std.Json(rename: "territoryHoldingSrPerHour") holding: f64 = 120.0, @std.Json(rename: "srPerWar") capture: f64 = 40.0, number: u64 = 0 }
+
+priv fn shares(territories: u64) -> f64 {
+    let sum: f64 = 0.0
+    for at in 0..territories { sum += SHARES[std.num.min(at, SHARES.len() - 1)] }
+    sum
+}
+
+priv fn thousands(v: f64) -> str {
+    let digits = "${v.abs().round().to_u64()}"
+    let out: str = if v < -0.5 { "-" } else { "" }
+    for at in 0..digits.len() {
+        if at > 0 && (digits.len() - at) % 3 == 0 { out.push(",") }
+        out.push("${digits[at..at + 1]}")
+    }
+    out
+}
+
+priv fn until(end: str, now: u64) -> str {
+    let left = (ms_of(end) catch { Trouble { .. } => return "" }).saturating_sub(now) / HOUR_MS
+    if left == 0 { " and is over" } else { ", ${left / 24} days and ${left % 24} hours from now" }
+}
+
+priv fn season(given: Input, now: u64) -> Numbers needs { World } fails { Trouble } {
+    let s = season_named(given.season)?
+    let scalar = given.scalar ?? 1.0
+    let hours = if given.hours is .Some(h) { h.to_f64() } else { (given.days ?? 7).to_f64() * 24.0 }
+    let head = "Season ${s.number} runs from ${when(s.start)} to ${when(s.end)} UTC${until(s.end, now)}."
+    let counts = [n for n in [given.territories, given.versus] if n is .Some(_)]
+    if counts.is_empty() && given.captures is .None {
+        let board = one(Call { to: "wynncraft", path: "leaderboards/$BOARD${s.number}?resultLimit=$TOP" })
+        if !board.is_fine() { fail Trouble { why: "$head The standings do not answer just now (${board.status})" } }
+        let places = finishes(board)
+        let is_done = (ms_of(s.end)?) <= now
+        let foot = if places.len() < 2 { "" } else { "${places[0].name} ${if is_done { "won" } else { "leads" }} by ${thousands(places[0].score.saturating_sub(places[1].score).to_f64())} SR." }
+        return Numbers { head, table: Table { title: "Season rating in season ${s.number}", note: if is_done { "final" } else { "so far" }, series: ["SR"], rows: [TableRow { name: f.name.clone(), values: [f.score.to_f64()] } for f in places] }, foot }
+    }
+    head.push(" Holding pays ${figure(s.holding)} an hour times a share for each territory, a capture ${figure(s.capture)}, both times the scalar. Counted with ${if given.scalar is .None { "scalar 1, which means no scaling" } else { "scalar ${figure(scalar)}" }}.")
+    if given.captures is .Some(n) { head.push("\n$n captures: ${thousands(n.to_f64() * s.capture * scalar)} SR.") }
+    if counts.is_empty() { return Numbers { head } }
+    let t = Table { title: "SR of a claim", note: "in ${figure(hours)} hours, scalar ${figure(scalar)}", series: ["SR in ${figure(hours)} hours", "SR a day", "SR an hour"] }
+    for c in counts { if c is .Some(n) { let rate = s.holding * scalar * shares(n); t.rows.push(TableRow { name: "$n territories", values: [rate * hours, rate * 24.0, rate] }) } }
+    let foot: str = ""
+    if t.rows.len() == 2 { let gap = (t.rows[0].values[2] - t.rows[1].values[2]).abs(); foot.push("Difference: ${thousands(gap * hours)} SR in ${figure(hours)} hours, ${thousands(gap * 24.0)} a day, ${thousands(gap)} an hour.\n") }
+    foot.push("Shares: 3, 2, 1, 0.9, 0.8, 0.75 twice, 0.7 twice, 0.65 twice, 0.6 twice, 0.55 twice, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, and 0.2 for the 22nd and every further one, so each of those makes ${figure(s.holding * scalar * 0.2)} an hour.")
+    Numbers { head, table: t, foot }
+}

@@ -1,0 +1,83 @@
+namespace charts
+
+@derive(Copy, Eq, std.EnumTag)
+pub enum Face { Sans, Mono, Light }
+
+@derive(Copy)
+pub struct Style { pub face: Face, pub px: f64, pub ink: u32 }
+
+pub fn sans(px: f64, ink: u32) -> Style { Style { face: .Sans, px, ink } }
+pub fn light(px: f64, ink: u32) -> Style { Style { face: .Light, px, ink } }
+pub fn mono(px: f64, ink: u32) -> Style { Style { face: .Mono, px, ink } }
+
+pub fn Face.glyph(face: Face, ch: u32) -> Option<u64> {
+    if ch > 0xffff { return .None }
+    let key = face.tag().to_u32() << 16 | ch
+    (try GLYPHS[..].binary_search_by { glyph => glyph.0.cmp(key) }).ok()
+}
+
+pub fn trace(mut path: svg.PathBuf, glyph: u64) {
+    path.clear()
+    let r = std.bytes.Reader.new(OUTLINES[GLYPHS[glyph].2.to_u64()..])
+    let (at, start): ((f64, f64), (f64, f64)) = ((0.0, 0.0), (0.0, 0.0))
+    loop {
+        let step = r.u8() ?? return
+        match step {
+            0 => {
+                at = point(mut r, at)
+                start = at
+                path.move_to(at.0, at.1)
+            }
+            1 => {
+                at = point(mut r, at)
+                path.line_to(at.0, at.1)
+            }
+            2 => {
+                let pull = point(mut r, at)
+                at = point(mut r, pull)
+                path.quad_to(pull.0, pull.1, at.0, at.1)
+            }
+            3 => {
+                path.close()
+                at = start
+            }
+            _ => return,
+        }
+    }
+}
+
+priv fn point(mut r: std.bytes.Reader, from: (f64, f64)) -> (f64, f64) {
+    let x = change(mut r)
+    (from.0 + x, from.1 + change(mut r))
+}
+
+priv fn change(mut r: std.bytes.Reader) -> f64 {
+    let (value, shift): (u32, u32) = (0, 0)
+    loop {
+        let byte = r.u8() ?? return 0.0
+        value |= (byte & 127).to_u32() << shift
+        if byte < 128 { break }
+        shift += 7
+    }
+    let half = (value >> 1).to_f64()
+    if value & 1 == 0 { half } else { -half - 1.0 }
+}
+
+pub fn Style.width(style: Style, s: str) -> f64 {
+    let units: u32 = 0
+    for ch in s.chars() { if style.face.glyph(ch) is .Some(i) { units += GLYPHS[i].1 } }
+    units.to_f64() * style.px / 1000.0
+}
+
+pub fn Style.fit(style: Style, s: str, width: f64, keep_end: bool) -> str {
+    if style.width(s) <= width { return s.clone() }
+    let room = width - style.width("…")
+    let cut: u64 = if keep_end { s.len() } else { 0 }
+    while if keep_end { cut > 0 } else { cut < s.len() } {
+        let next = if keep_end { s.char_start_before(cut) } else { cut + s.decode_char(cut).len }
+        room -= if keep_end { style.width(s[next..cut]) } else { style.width(s[cut..next]) }
+        if room < 0.0 { break }
+        cut = next
+    }
+    if keep_end { "…${s[cut..]}" } else { "${s[..cut]}…" }
+}

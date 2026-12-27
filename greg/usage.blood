@@ -1,0 +1,59 @@
+namespace greg
+
+priv const MOST_SPENDERS: u64 = 8
+priv const DAYS_SHOWN: u64 = 7
+
+priv fn rounded(n: u64) -> str {
+    if n >= 1_000_000 { "${figure(n.to_f64() / 1_000_000.0)}M" } else if n >= 1_000 { "${figure(n.to_f64() / 1_000.0)}k" } else { "$n" }
+}
+
+priv fn share(part: u64, whole: u64) -> u64 { if whole == 0 { 0 } else { (part * 100 + whole / 2) / whole } }
+
+priv fn in_cents_short(nano: u64) -> str { "$$${nano / (100 * CENT)}.${"0".repeat(2 - "${nano / CENT % 100}".len())}${nano / CENT % 100}" }
+
+priv struct Split { kind: str, cost: u64, tokens: Tokens, asks: u64 }
+
+priv fn spent_by_kind(since: u64) -> Vec<Split> needs { Store } fails { Broken } {
+    [Split { kind: r.text(0), cost: r.count(1), tokens: Tokens { fresh: r.count(2), written: r.count(3), cached: r.count(4), output: r.count(5) }, asks: r.count(6) } for r in Store.rows("SELECT kind, sum(spent.cost), sum(fresh), sum(written), sum(cached), sum(output), count(*) FROM spent JOIN asks USING (message) WHERE at >= ? GROUP BY kind ORDER BY 2 DESC", [int(since)])?]
+}
+
+priv fn tokens_told(t: Split) -> str {
+    let read = t.tokens.fresh + t.tokens.written + t.tokens.cached
+    "**${if t.kind == "web" { "Web look-ups" } else { "Answers" }}** ${in_cents_short(t.cost)}\n${rounded(read)} tokens read: ${share(t.tokens.cached, read)}% from the cache, ${share(t.tokens.written, read)}% put into it, ${share(t.tokens.fresh, read)}% new\n${rounded(t.tokens.output)} tokens written, ${rounded(read / std.num.max(t.asks, 1))} read and ${rounded(t.tokens.output / std.num.max(t.asks, 1))} written per question"
+}
+
+priv fn spenders(column: str, since: u64, names: Map<str, str>) -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT $column, sum(cost + held), count(*) FROM asks WHERE at >= ? AND state NOT IN ('limited') GROUP BY 1 ORDER BY 2 DESC LIMIT $MOST_SPENDERS", [int(since)])?
+    std.text.join(["- ${if column == "user" { "<@${r.text(0)}>" } else { quiet(names.get_cloned(r.text(0)) ?? r.text(0)) }}: ${in_cents_short(r.count(1))} for ${r.count(2)}" for r in rows], "\n")
+}
+
+pub fn usage_page(span: str, names: Map<str, str>, now: u64) -> str needs { Store } fails { Broken } {
+    let today = now - now % DAY_MS
+    let since = match span { "week" => today - 6 * DAY_MS, "month" => month_start(now), _ => today }
+    let s = settings()?
+    let counts = Store.rows("SELECT coalesce(sum(state = 'done'), 0), coalesce(sum(state IN ('refused', 'tricked')), 0), coalesce(sum(state = 'limited'), 0), coalesce(sum(state = 'failed'), 0), coalesce(sum(cost + held), 0), coalesce(sum(searches), 0) FROM asks WHERE at >= ?", [int(since)])?
+    let (done, all) = (counts[0].count(0), counts[0].count(4))
+    let parts: Vec<str> = [words("## Usage\n${money("today", spent_since(today)?, s.day_cents * CENT)}\n${money("this month", spent_since(month_start(now))?, s.month_cents * CENT)}")]
+    parts.push(select("g:usage", "Period", [
+        Pick { value: "today", label: "Today", about: "Since midnight UTC", chosen: since == today && span != "month" },
+        Pick { value: "week", label: "Last 7 days", chosen: span == "week" },
+        Pick { value: "month", label: "This month", chosen: span == "month" },
+    ]))
+    parts.push(words("**${in_cents_short(all)}** for $done answers, ${dollars(all / std.num.max(done, 1))} each\n${counts[0].count(5)} web look-ups, ${counts[0].count(1)} refused, ${counts[0].count(2)} slowed down, ${counts[0].count(3)} failed"))
+    let kinds = spent_by_kind(since)?
+    let known: u64 = 0
+    for k in kinds { known += k.cost }
+    let first = number("SELECT coalesce(min(at), 0) FROM asks WHERE message IN (SELECT message FROM spent)", [])?
+    if kinds.is_empty() { parts.push(words("Tokens are counted from now on.")) } else {
+        parts.push(words("${std.text.join([tokens_told(k) for k in kinds], "\n")}\n**The rest** ${in_cents_short(all.saturating_sub(known))}, the guard${if first > since { ", and all from before <t:${first / 1_000}:f>, when I began to count tokens" } else { "" }}"))
+    }
+    parts.push(line_between())
+    let days = Store.rows("SELECT at / $DAY_MS, sum(cost + held), sum(state = 'done') FROM asks WHERE at >= ? GROUP BY 1 ORDER BY 1 DESC", [int(today - (DAYS_SHOWN - 1) * DAY_MS)])?
+    let most: u64 = 1
+    for d in days { most = std.num.max(most, d.count(1)) }
+    parts.push(words("**Last $DAYS_SHOWN days**\n${std.text.join(["`${date(d.count(0) * DAY_MS)}` ${bar(d.count(1), most)} ${in_cents_short(d.count(1))} for ${d.count(2)}" for d in days], "\n")}"))
+    parts.push(words("**Servers**\n${spenders("server", since, names)?}"))
+    parts.push(words("**People**\n${spenders("user", since, names)?}"))
+    parts.push(row([button("g:money", "Budgets"), button("g:limits", "Limits"), button("g:home", "Back")]))
+    "[${box(VOID_PURPLE, parts)}]"
+}

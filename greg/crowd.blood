@@ -1,0 +1,50 @@
+namespace greg
+
+priv const MOST_NAMED: u64 = 100
+
+pub fn robots_in(server: str) -> Vec<Robot> needs { Store } fails { Broken } { [Robot { role: r.text(0), user: r.text(1) } for r in Store.rows("SELECT role, user FROM robots WHERE server = ?", [text(server)])?] }
+
+pub fn Server.settle_crowd(mut s: Server, here: Channel) needs { World } {
+    let replies = World.send([look("guilds/${s.id}/members/${r.user}") for r in s.robots])
+    let sure: Vec<str> = []
+    for at in 0..replies.len() { if (try replies[at].read<Member>()) is .Ok(m) && m.roles.contains(s.robots[at].role) { sure.push(s.robots[at].role.clone()) } }
+    s.machines = sure
+    s.named = named_in(s, here)
+}
+
+priv fn named_in(s: Server, here: Channel) -> Vec<Person> needs { World } {
+    let ids = s.names_someone(here)
+    let replies = World.send([look("guilds/${s.id}/members/$id") for id in ids.slice(0, std.num.min(ids.len(), MOST_NAMED))])
+    let out: Vec<Person> = []
+    for at in 0..ids.len() {
+        let stranger = Person { id: ids[at].clone(), unknown: true }
+        if at >= replies.len() { out.push(stranger); continue }
+        if replies[at].status == 404 { continue }
+        let m = replies[at].read<Member>() catch { Trouble { .. } => { out.push(stranger); continue } }
+        if m.user is .Some(u) && u.bot { continue }
+        out.push(Person { id: ids[at].clone(), roles: m.roles.clone() })
+    }
+    out
+}
+
+pub fn find_machines() needs { Store, World } fails { Broken } {
+    for row in Store.rows("SELECT id FROM servers", [])? {
+        let server = row.text(0)
+        let replies = World.send(looks(server))
+        if replies.len() < 3 { continue }
+        let s = server_of(replies[0], replies[1], replies[2]) catch { Trouble { .. } => continue, Broken { why } => fail Broken { why } }
+        for r in s.roles {
+            if r.members != 1 || r.is_of_a_bot() || r.id == s.id || !s.lets_in(r.id) { continue }
+            let people = one(discord("GET", "guilds/$server/members/search?limit=10&query=${escaped(r.name)}")).read<Vec<Member>>() catch { Trouble { .. } => continue }
+            run("DELETE FROM robots WHERE server = ? AND role = ?", [text(server), text(r.id)])?
+            for m in people { if m.roles.contains(r.id) && m.user is .Some(u) && u.bot { run("INSERT INTO robots (server, role, user) VALUES (?, ?, ?)", [text(server), text(r.id), text(u.id)])? } }
+        }
+    }
+}
+
+pub fn reach_of(server: str, other: str) -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT role FROM reaches WHERE server = ? AND other = ?", [text(server), text(other)])?
+    if rows.is_empty() { "" } else { rows[0].text(0) }
+}
+
+pub fn set_reach(server: str, other: str, role: str) needs { Store } fails { Broken } { run("INSERT OR REPLACE INTO reaches (server, other, role) VALUES (?, ?, ?)", [text(server), text(other), text(role)])? }

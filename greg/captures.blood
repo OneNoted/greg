@@ -1,0 +1,135 @@
+namespace greg
+
+@derive(std.Json)
+priv struct Took { at: str, territory: str, guild: Option<Named> = .None, previous: Option<Named> = .None, held_seconds: Option<f64> = .None }
+
+@derive(std.Json)
+priv struct Takes { captures: Vec<Took> = [] }
+
+@derive(std.Json)
+priv struct GuildCount { guild: Named, captures: f64 }
+
+@derive(std.Json)
+priv struct LandCount { territory: str, captures: f64 }
+
+@derive(std.Json)
+priv struct Bucket { start: str, total: f64 = 0.0, taken: Option<f64> = .None, lost: Option<f64> = .None }
+
+@derive(std.Json)
+priv struct Summary { guild: Option<Named> = .None, against: Option<Named> = .None, territory: Option<str> = .None, total: f64 = 0.0, taken: Option<f64> = .None, lost: Option<f64> = .None, first_at: Option<str> = .None, last_at: Option<str> = .None, top_takers: Vec<GuildCount> = [], top_losers: Vec<GuildCount> = [], top_territories: Vec<LandCount> = [], buckets: Vec<Bucket> = [] }
+
+priv const NAMED_IN_A_LINE: u64 = 5
+priv const LONGEST_BY_DAY: u64 = 120
+priv const MOST_TAKES: u64 = 50
+
+priv fn named_in_full(n: Named) -> str { "${n.name} [${n.prefix}]" }
+
+priv fn prefix_of(n: Option<Named>) -> str { if n is .Some(g) { g.prefix.clone() } else { "nobody" } }
+
+priv fn land_named(name: str) -> str needs { World } fails { Trouble } {
+    let found: Vec<str> = []
+    for spot in lands()? {
+        if normal(spot.name) == normal(name) { return spot.name.clone() }
+        if fits(spot.name, name) { found.push(spot.name.clone()) }
+    }
+    if found.len() == 1 { return found[0].clone() }
+    if found.is_empty() { fail Trouble { why: "No territory has that name" } }
+    fail Trouble { why: "Several territories fit: ${std.text.join(found.slice(0, std.num.min(found.len(), MOST_FITTING)), ", ")}. Take the one they mean, or ask" }
+}
+
+priv fn history(path: str) -> Reply needs { World } fails { Trouble } {
+    let reply = one(Call { to: "map", path: "api/history/captures$path" })
+    if reply.is_fine() || reply.status == 404 { return reply }
+    fail Trouble { why: "The history of the map does not answer just now (${reply.status}). It loads for a few seconds after a restart, so try once more" }
+}
+
+priv fn counted(all: Vec<(str, f64)>) -> str { std.text.join(["${c.0} ${figure(c.1)}" for c in all.slice(0, std.num.min(all.len(), NAMED_IN_A_LINE))], ", ") }
+
+priv fn guilds_in(all: Vec<GuildCount>) -> Vec<(str, f64)> { [(c.guild.prefix.clone(), c.captures) for c in all] }
+
+priv fn in_line(t: Took) -> str {
+    let held = if t.held_seconds is .Some(s) { " after ${if s >= 86_400.0 { "${figure(s / 86_400.0)} days" } else if s >= 3_600.0 { "${figure(s / 3_600.0)} hours" } else { "${figure(s / 60.0)} minutes" }}" } else { "" }
+    "${when(t.at)} ${t.territory}: ${prefix_of(t.previous)} > ${prefix_of(t.guild)}$held"
+}
+
+priv fn against_each(s: Summary, given: Input) -> Table {
+    let is_guild = s.guild is .Some(_)
+    let all: [str; 2] = if is_guild { ["taken from them", "lost to them"] } else { ["taken", "lost"] }
+    let is_lost_first = (given.sort ?? "").contains("lost")
+    let t = Table { title: "", series: if is_lost_first { ["${all[1]}", "${all[0]}"] } else { ["${all[0]}", "${all[1]}"] } }
+    let (won, lost): (view Vec<GuildCount>, view Vec<GuildCount>) = if is_guild { (s.top_losers, s.top_takers) } else { (s.top_takers, s.top_losers) }
+    for (list, at) in [(won, if is_lost_first { 1u64 } else { 0u64 }), (lost, if is_lost_first { 0u64 } else { 1u64 })] {
+        for c in list {
+            let name = named_in_full(c.guild)
+            let row = t.rows.find_index({ r => r.name == name }) ?? t.rows.len()
+            if row == t.rows.len() { t.rows.push(TableRow { name, values: [0.0, 0.0] }) }
+            t.rows[row].values[at] = c.captures
+        }
+    }
+    t
+}
+
+priv fn over_time(s: Summary, by_month: bool) -> Table fails { Trouble } {
+    let is_guild = s.guild is .Some(_)
+    let t = Table { title: "", series: if is_guild { ["taken", "lost"] } else { ["captures"] }, kind: if is_guild { "line" } else { "columns" }, is_whole: is_guild }
+    let known: Map<str, u64> = Map.new()
+    let step: u64 = if by_month { 7 } else { 10 }
+    for at in 0..s.buckets.len() { known.insert("${date(ms_of(s.buckets[at].start)?)[..step]}", at) }
+    if s.buckets.is_empty() { return t }
+    let day = ms_of(s.buckets[0].start)?
+    let end = ms_of(s.buckets[s.buckets.len() - 1].start)?
+    while day <= end {
+        let name = "${date(day)[..step]}"
+        if t.rows.is_empty() || t.rows[t.rows.len() - 1].name != name {
+            let (total, taken, lost): (f64, f64, f64) = if known.lookup(name) is .Some(at) { (s.buckets[at].total, s.buckets[at].taken ?? 0.0, s.buckets[at].lost ?? 0.0) } else { (0.0, 0.0, 0.0) }
+            t.rows.push(TableRow { name, values: if is_guild { [taken, lost] } else { [total] } })
+        }
+        day += DAY_MS
+    }
+    t
+}
+
+priv fn captures(given: Input, now: u64) -> Numbers needs { World } fails { Trouble } {
+    let p = period(given, 0, now)?
+    let scope: str = ""
+    for (key, value) in [("territory", (given.territory ?? "").trim()), ("guild", (given.guild ?? "").trim()), ("against", (given.against ?? "").trim())] { if value != "" { scope.push("&$key=${escaped(value)}") } }
+    let minute = 5 * MINUTE_MS
+    if p.from > 0 { scope.push("&from=${escaped(stamp(if p.to == now && given.season is .None { p.from - p.from % minute } else { p.from }))}") }
+    if p.to < now { scope.push("&to=${escaped(stamp(p.to))}") }
+    let per = given.per ?? if given.chart ?? false { "day" } else { "" }
+    let by_month = per == "month" || per == "day" && (p.from == 0 || (p.to - p.from) / DAY_MS > LONGEST_BY_DAY)
+    let most = std.num.min(given.count ?? if per == "" { 5 } else { 0 }, MOST_TAKES)
+    let path = "/summary?top=${if per == "guild" { 100 } else { MOST_ROWS }}${if per is "day" | "month" { "&per=${if by_month { "month" } else { "day" }}" } else { "" }}"
+    let reply = history("$path$scope")?
+    if reply.status == 404 && reply.body.contains("unknown_territory") && given.territory is .Some(name) {
+        let land = land_named(name)?
+        if land == name { fail Trouble { why: "Nobody ever took that territory" } }
+        return captures(Input { territory: .Some(land), ..given.clone() }, now)?
+    }
+    if reply.status == 404 { fail Trouble { why: "No guild of that name ever took or lost a territory" } }
+    let s = reply.read<Summary>()?
+    let who = if s.guild is .Some(g) { "${named_in_full(g)}${if s.against is .Some(o) { " against ${named_in_full(o)}" } else { "" }}" } else { "" }
+    let what = if s.territory is .Some(t) { if who == "" { t.clone() } else { "$who in $t" } } else if who == "" { "All territories" } else { who.clone() }
+    let lines: Vec<str> = ["$what, ${p.said}: ${figure(s.total)} captures${if s.taken is .Some(taken) { ", ${figure(taken)} taken and ${figure(s.lost ?? 0.0)} lost" } else { "" }}."]
+    if s.total == 0.0 { return Numbers { head: lines[0].clone() } }
+    if s.first_at is .Some(first) && s.last_at is .Some(last) { lines.push("First ${when(first)}, latest ${when(last)}, in UTC.") }
+    if s.against is .None && per != "guild" {
+        let (takers, losers) = (counted(guilds_in(s.top_takers)), counted(guilds_in(s.top_losers)))
+        if s.guild is .Some(_) { lines.push("Took the most from: $losers. Lost the most to: $takers.") } else { lines.push("Took the most: $takers. Lost the most: $losers.") }
+    }
+    if s.territory is .None && per != "territory" { lines.push("Most often: ${counted([(c.territory.clone(), c.captures) for c in s.top_territories])}.") }
+    if most > 0 {
+        let list = history("?limit=$most$scope")?.read<Takes>()?
+        lines.push("Latest first, with how long it had been held:\n${std.text.join([in_line(t) for t in list.captures], "\n")}")
+    }
+    let t = match per {
+        "guild" => against_each(s, given),
+        "territory" => Table { title: "", series: ["captures"], rows: [TableRow { name: c.territory.clone(), values: [c.captures] } for c in s.top_territories] },
+        "day" | "month" => over_time(s, by_month)?,
+        _ => return Numbers { head: std.text.join(lines, "\n") },
+    }
+    t.title = match per { "guild" => if who == "" { "Who took and lost $what" } else if (given.sort ?? "").contains("lost") { "Who took land from $who" } else { "Whom $who took land from" }, "territory" => if who == "" { "Most fought over territories" } else { "Where $who fought most" }, _ => if who == "" { "Captures of $what" } else if s.against is .Some(_) { "$who, land taken and lost" } else { "Land $who took and lost" } }
+    t.note = "${p.said}${if per is "day" | "month" { if by_month { ", per month" } else { ", per day" } } else { "" }}"
+    if per == "day" && !by_month { for r in mut t.rows { r.name = "${r.name[5..]}" } }
+    Numbers { head: std.text.join(lines, "\n"), table: t }
+}

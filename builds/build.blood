@@ -1,0 +1,161 @@
+namespace builds
+
+pub const SLOTS: [str; 9] = ["helmet", "chestplate", "leggings", "boots", "ring", "ring", "bracelet", "necklace", "weapon"]
+pub const WEAPON: u64 = 8
+priv const CRAFTED_BITS: u64 = 102
+priv const CRAFTED_WEAPON_BITS: u64 = 108
+priv const FORMAT: u64 = 12
+priv const ELEMENTS: str = "etwfa"
+
+@derive(std.Json)
+pub struct Sizes {
+    @std.Json(rename: "ITEM_ID_BITLEN") pub item: u64 = 13
+    @std.Json(rename: "TOME_ID_BITLEN") pub tome: u64 = 8
+    @std.Json(rename: "ASPECT_ID_BITLEN") pub aspect: u64 = 5
+    @std.Json(rename: "ASPECT_TIER_BITLEN") pub aspect_tier: u64 = 2
+    @std.Json(rename: "LEVEL_BITLEN") pub level: u64 = 7
+    @std.Json(rename: "MAX_LEVEL") pub max_level: u64 = 121
+    @std.Json(rename: "POWDER_TIERS") pub powder_tiers: u64 = 7
+    @std.Json(rename: "POWDER_ID_BITLEN") pub powder: u64 = 6
+    @std.Json(rename: "POWDER_WRAPPER_BITLEN") pub wrap: u64 = 2
+    @std.Json(rename: "MAX_SP_BITLEN") pub points: u64 = 12
+    @std.Json(rename: "TOME_NUM") pub tomes: u64 = 14
+    @std.Json(rename: "NUM_ASPECTS") pub aspects: u64 = 5
+}
+
+pub enum Piece { Nothing, Item(u64), Crafted(Vec<bool>), Custom(Vec<bool>) }
+
+pub struct Build { pub version: u64, pub pieces: Vec<Piece>, pub powders: Vec<Vec<u64>>, pub tomes: Vec<Option<u64>>, pub points: Vec<Option<i64>>, pub level: u64, pub aspects: Vec<Option<(u64, u64)>>, pub tree: Vec<bool> }
+
+pub fn holds_powders(slot: u64) -> bool { slot < 4 || slot == WEAPON }
+
+priv fn copied(mut b: Bits, size: u64) -> Vec<bool> fails { Broken } {
+    let out: Vec<bool> = []
+    for _ in 0..size { out.push(b.take(1)? == 1) }
+    out
+}
+
+priv fn powder_in(mut b: Bits, s: Sizes) -> u64 fails { Broken } {
+    let out = b.take(s.powder)?
+    if out >= s.powder_tiers * ELEMENTS.len() { fail Broken { why: "The link has a powder that does not exist, so it is damaged" } }
+    out
+}
+
+priv fn powders_in(mut b: Bits, s: Sizes) -> Vec<u64> fails { Broken } {
+    let out: Vec<u64> = []
+    if b.take(1)? == 0 { return out }
+    let last = powder_in(mut b, s)?
+    out.push(last)
+    loop {
+        if b.take(1)? == 0 { out.push(last); continue }
+        if b.take(1)? == 0 {
+            let element = (last / s.powder_tiers + b.take(s.wrap)? + 1) % 5
+            last = element * s.powder_tiers + last % s.powder_tiers
+        } else {
+            if b.take(1)? == 1 { return out }
+            last = powder_in(mut b, s)?
+        }
+        out.push(last)
+    }
+}
+
+pub fn read_build(hash: str, s: Sizes) -> Build fails { Broken } {
+    let b = Bits.of(hash)?
+    let legacy = b.take(6)?
+    if legacy != FORMAT { fail Broken { why: "This link is in an old format of WynnBuilder. Opening it on the site and copying the new link helps" } }
+    let out = Build { version: b.take(10)?, pieces: [], powders: [], tomes: [], points: [], level: s.max_level, aspects: [], tree: [] }
+    for slot in 0..9u64 {
+        match b.take(2)? {
+            0 => { let id = b.take(s.item)?; out.pieces.push(if id == 0 { .Nothing } else { .Item(id - 1) }) },
+            1 => out.pieces.push(.Crafted(copied(mut b, if slot == WEAPON { CRAFTED_WEAPON_BITS } else { CRAFTED_BITS })?)),
+            _ => { let size = b.take(12)? * 6; out.pieces.push(.Custom(copied(mut b, size)?)) },
+        }
+        out.powders.push(if holds_powders(slot) { powders_in(mut b, s)? } else { [] })
+    }
+    let has_tomes = b.take(1)? == 1
+    for _ in 0..s.tomes { out.tomes.push(if has_tomes && b.take(1)? == 1 { .Some(b.take(s.tome)?) } else { .None }) }
+    let is_assigned = b.take(1)? == 0
+    for _ in 0..5u64 {
+        if !is_assigned || b.take(1)? == 0 { out.points.push(.None); continue }
+        let raw = b.take(s.points)?.to_i64()
+        let half = (1u64 << (s.points - 1)).to_i64()
+        out.points.push(.Some(if raw >= half { raw - half * 2 } else { raw }))
+    }
+    if b.take(1)? == 1 { out.level = b.take(s.level)? }
+    let has_aspects = b.take(1)? == 1
+    for _ in 0..s.aspects { out.aspects.push(if has_aspects && b.take(1)? == 1 { .Some((b.take(s.aspect)?, b.take(s.aspect_tier)? + 1)) } else { .None }) }
+    out.tree = b.all.slice(b.at, b.all.len())
+    out
+}
+
+priv fn put_powders(mut out: Vec<bool>, powders: Vec<u64>, s: Sizes) {
+    put(mut out, if powders.is_empty() { 0 } else { 1 }, 1)
+    if powders.is_empty() { return }
+    put(mut out, powders[0], s.powder)
+    for at in 1..powders.len() {
+        let (last, next) = (powders[at - 1], powders[at])
+        if last == next { put(mut out, 0, 1); continue }
+        put(mut out, 1, 1)
+        if last % s.powder_tiers == next % s.powder_tiers {
+            put(mut out, 0, 1)
+            put(mut out, (next / s.powder_tiers + 5 - last / s.powder_tiers) % 5 - 1, s.wrap)
+        } else {
+            put(mut out, 1, 1)
+            put(mut out, 0, 1)
+            put(mut out, next, s.powder)
+        }
+    }
+    put(mut out, 7, 3)
+}
+
+pub fn write_build(b: Build, s: Sizes) -> str {
+    let out: Vec<bool> = []
+    put(mut out, FORMAT, 6)
+    put(mut out, b.version, 10)
+    for slot in 0..9u64 {
+        match b.pieces[slot] {
+            .Nothing => { put(mut out, 0, 2); put(mut out, 0, s.item) },
+            .Item(id) => { put(mut out, 0, 2); put(mut out, id + 1, s.item) },
+            .Crafted(bits) => { put(mut out, 1, 2); for bit in bits { out.push(bit) } },
+            .Custom(bits) => { put(mut out, 2, 2); put(mut out, bits.len() / 6, 12); for bit in bits { out.push(bit) } },
+        }
+        if holds_powders(slot) { put_powders(mut out, b.powders[slot], s) }
+    }
+    if b.tomes.any({ t => t is .Some(_) }) {
+        put(mut out, 1, 1)
+        for t in b.tomes { if t is .Some(id) { put(mut out, 1, 1); put(mut out, id, s.tome) } else { put(mut out, 0, 1) } }
+    } else { put(mut out, 0, 1) }
+    if b.points.any({ p => p is .Some(_) }) {
+        put(mut out, 0, 1)
+        for p in b.points { if p is .Some(n) { put(mut out, 1, 1); put(mut out, (n + (if n < 0 { (1u64 << s.points).to_i64() } else { 0 })).to_u64(), s.points) } else { put(mut out, 0, 1) } }
+    } else { put(mut out, 1, 1) }
+    if b.level == s.max_level { put(mut out, 0, 1) } else { put(mut out, 1, 1); put(mut out, b.level, s.level) }
+    if b.aspects.any({ a => a is .Some(_) }) {
+        put(mut out, 1, 1)
+        for a in b.aspects { if a is .Some(pair) { put(mut out, 1, 1); put(mut out, pair.0, s.aspect); put(mut out, pair.1 - 1, s.aspect_tier) } else { put(mut out, 0, 1) } }
+    } else { put(mut out, 0, 1) }
+    for bit in b.tree { out.push(bit) }
+    written(out)
+}
+
+pub fn told_powders(powders: Vec<u64>, s: Sizes) -> str {
+    let out: str = ""
+    for p in powders { let element = p / s.powder_tiers; out.push("${ELEMENTS[element..element + 1]}${p % s.powder_tiers + 1}") }
+    out
+}
+
+pub fn powders_of(said: str, s: Sizes) -> Vec<u64> fails { Broken } {
+    let out: Vec<u64> = []
+    let low = said.lower().replace(" ", "").replace(",", "")
+    let wrong = "Write powders like a6a6e6: one letter of $ELEMENTS and a tier from 1 to ${s.powder_tiers} for each"
+    if low.len() % 2 == 1 { fail Broken { why: wrong } }
+    for at in 0..low.len() / 2 {
+        let tier = low.byte(at * 2 + 1).to_u64().saturating_sub('0')
+        let element = [n for n in 0..5u64 if ELEMENTS.byte(n) == low.byte(at * 2)]
+        if element.is_empty() || tier < 1 || tier > s.powder_tiers { fail Broken { why: wrong } }
+        out.push(element[0] * s.powder_tiers + tier - 1)
+    }
+    out
+}
+
+pub fn is_weapon(kind: str) -> bool { kind is "bow" | "dagger" | "spear" | "wand" | "relik" }

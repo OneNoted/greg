@@ -1,0 +1,142 @@
+namespace builds
+
+priv const MOST_BELOW: u64 = 25
+
+pub fn tree_spots(names: str, nodes: Vec<Node>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in names.split("|") { if nodes.find_index({ n => n.display_name == name && !n.parents.is_empty() || n.display_name == name && n.cost > 0 }) is .Some(at) { out.push(at) } }
+    out
+}
+
+pub fn tree_room(level: u64) -> u64 { TREE_POINTS[std.num.clamp(level, 1, TREE_POINTS.len()) - 1] }
+
+pub fn reach(nodes: Vec<Node>, on: Vec<u64>) -> (Vec<u64>, u64) {
+    let (reached, ids, spent): (Vec<u64>, Vec<u64>, u64) = ([], [], 0)
+    let schools: Map<str, u64> = Map.new()
+    loop {
+        let before = reached.len()
+        for at in on {
+            let n: view Node = nodes[at]
+            if reached.contains(at) || held_up(n, nodes, ids, schools) is .Some(_) { continue }
+            reached.push(at)
+            ids.push(n.id)
+            spent += n.cost
+            if n.archetype is .Some(school) && school != "" { schools.insert(school.clone(), (schools.get_cloned(school) ?? 0) + 1) }
+        }
+        if reached.len() == before { return (reached, spent) }
+    }
+}
+
+pub fn is_sound(nodes: Vec<Node>, on: Vec<u64>, room: u64) -> bool {
+    let (reached, spent) = reach(nodes, on)
+    reached.len() == on.len() && spent <= room
+}
+
+pub fn trimmed(nodes: Vec<Node>, all: Vec<u64>, room: u64) -> Vec<u64> {
+    let on = reach(nodes, all).0
+    on.sort_by { x, y => nodes[y].display.row.cmp(nodes[x].display.row) }
+    while reach(nodes, on).1 > room {
+        let was = on.len()
+        for at in 0..on.len() {
+            let less = [on[n] for n in 0..on.len() if n != at]
+            if reach(nodes, less).0.len() == less.len() { on = less; break }
+        }
+        if on.len() == was { return on }
+    }
+    on
+}
+
+priv fn walk(nodes: Vec<Node>, on: Vec<u64>, head: u64, mut seen: Vec<u64>, mut out: Vec<bool>) {
+    for at in 0..nodes.len() {
+        if !nodes[at].parents.contains(nodes[head].id) || seen.contains(at) { continue }
+        seen.push(at)
+        out.push(on.contains(at))
+        if on.contains(at) { walk(nodes, on, at, mut seen, mut out) }
+    }
+}
+
+pub fn tree_bits(nodes: Vec<Node>, on: Vec<u64>) -> Vec<bool> {
+    let (out, seen): (Vec<bool>, Vec<u64>) = ([], [])
+    for at in 0..nodes.len() { if nodes[at].cost > 0 && nodes[at].parents.is_empty() { walk(nodes, on, at, mut seen, mut out); return out } }
+    out
+}
+
+pub fn grown(nodes: Vec<Node>, all: Vec<u64>, room: u64) -> Vec<u64> {
+    let on = all.clone()
+    let schools: Vec<str> = []
+    for n in on { if nodes[n].archetype is .Some(own) && nodes[n].archetype_req > 5 && !schools.contains(own) { schools.push(own.clone()) } }
+    for wants_school in [true, false] { for n in 0..nodes.len() {
+        if nodes[n].cost == 0 || on.contains(n) || wants_school && !(nodes[n].archetype is .Some(own) && schools.contains(own)) { continue }
+        on.push(n)
+        if !is_sound(nodes, on, room) { on.truncate(on.len() - 1) }
+    } }
+    on
+}
+
+pub fn style_tree(s: Style, nodes: Vec<Node>, level: u64) -> Vec<u64> { grown(nodes, trimmed(nodes, tree_spots("${s.tree}", nodes), tree_room(level)), tree_room(level)) }
+
+pub fn promise(g: Gear, s: Style, kit: Kit, goal: Goal, level: u64, d: Data) -> (f64, f64) {
+    let (m, worth, damage): (Vec<f64>, f64, f64) = (Vec.filled(MARKS, 0.0), -1.0e12, 0.0)
+    add_marks(mut m, typical(level, 0, 0.0), 1.0)
+    add_marks(mut m, kit.marks, 1.0)
+    add_marks(mut m, marks_of(g, d.names), 1.0)
+    for e in 0..5u64 {
+        let f = figures_of(kit, weapon_of(g, same_powders(e, g.slots, g.level, d.sizes.powder_tiers), d.sizes.powder_tiers), m, level)
+        let o = outcome_of(kit, f, rhythm_of(s), goal.fight)
+        worth = worth.max(worth_of(goal, f, o, m))
+        damage = damage.max(o.damage)
+    }
+    (worth, damage)
+}
+
+priv fn suits(s: Style, w: Whole, d: Data) -> f64 {
+    let kit = kit_of(w.nodes, ordered_nodes(w.nodes, style_tree(s, w.nodes, w.build.level), []), d.names)
+    for g in w.worn { if g.slot == WEAPON { return promise(g.gear, s, kit, goal_of("", w.build.level), w.build.level, d).1 / s.usual } }
+    0.0
+}
+
+priv const CLASSES: [(str, str); 10] = [("mage", "mage"), ("archer", "archer"), ("warrior", "warrior"), ("assassin", "assassin"), ("shaman", "shaman"), ("wizard", "mage"), ("hunter", "archer"), ("knight", "warrior"), ("ninja", "assassin"), ("skyseer", "shaman")]
+
+pub fn is_called(s: Style, said: str) -> f64 {
+    let sum: f64 = 0.0
+    for word in s.name.split(" ") { if says(said, ["${word[0..std.num.min(word.len(), 5)]}"][..]) { sum += 1_000.0 } }
+    sum + (if says(said, ["melee"][..]) && s.hits || says(said, ["spell"][..]) && !s.hits { 100.0 } else { 0.0 })
+}
+
+pub fn class_in(said: str) -> str {
+    for (word, class) in CLASSES { if says(said, ["$word"][..]) { return "$class" } }
+    for s in STYLES { for word in s.name.split(" ") { if !(word is "spell" | "melee" | "heavy" | "light") && says(said, ["${word[0..std.num.min(word.len(), 5)]}"][..]) { return "${s.class}" } } }
+    ""
+}
+
+pub fn armed(d: Data, class: str, said: str, wish: Wish, level: u64) -> Option<Gear> {
+    let at: u64 = 0
+    for n in 0..STYLES.len() { if STYLES[n].class == class && (STYLES[at].class != class || is_called(STYLES[n], said) > is_called(STYLES[at], said)) { at = n } }
+    let nodes = plain_hits(class)
+    nodes.append_move(within<Node>(d.tree, titled(class)))
+    settle(mut nodes)
+    let kit = kit_of(nodes, ordered_nodes(nodes, style_tree(STYLES[at], nodes, level), []), d.names)
+    let (best, out): (f64, Option<Gear>) = (-1.0e12, .None)
+    for g in d.stock.gear {
+        if g.class != class || g.level + MOST_BELOW < level || !is_usable(g, level, class, wish) { continue }
+        let own = promise(g, STYLES[at], kit, wish.goal, level, d).0
+        for p in 0..5u64 { own -= (g.load.needs[p] - g.load.gives[p]).to_f64() * POINT }
+        if own > best { best = own; out = .Some(g.clone()) }
+    }
+    out
+}
+
+pub fn styled(w: Whole, d: Data, said: str, class: str, is_new: bool) -> (Style, Vec<u64>) {
+    let (best, at, now): (f64, u64, Vec<u64>) = (-1.0, 0, tree_of(w))
+    let is_open = now.is_empty() || is_new
+    for n in 0..STYLES.len() {
+        if STYLES[n].class != class { continue }
+        let own = tree_spots("${STYLES[n].tree}", w.nodes)
+        let sum: f64 = if is_open { suits(STYLES[n], w, d) } else { [k for k in own if now.contains(k)].len().to_f64() / own.len().to_f64() * 100.0 }
+        sum += is_called(STYLES[n], said)
+        if is_open && STYLES[n].name == "paladin" && goal_of(said, 1).life > 0.9 { sum *= 2.0 }
+        if sum > best { best = sum; at = n }
+    }
+    let style = STYLES[at]
+    (style, if is_open { style_tree(style, w.nodes, w.build.level) } else { now })
+}

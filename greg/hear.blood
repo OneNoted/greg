@@ -1,0 +1,247 @@
+namespace greg
+
+@derive(std.Json)
+pub struct Start { pub message: str, pub model: Model, pub user: str, pub instructions: str, pub about_here: str, pub opening: str, pub tools: Vec<Tool>, pub turns: u64, pub scripts: bool, pub context: u64, pub output: u64, pub thinking: str, pub pictures: Vec<Picture> }
+
+priv const LONGEST_POST: u64 = 1_900
+priv const MOST_POSTS: u64 = 3
+priv const MOST_PINGS: u64 = 5
+
+pub fn is_for(m: Message, me: str) -> bool {
+    if m.content.contains("<@$me>") || m.content.contains("<@!$me>") { return true }
+    m.referenced_message is .Some(quoted) && quoted.author.id == me && m.content.trim() != "" && !m.content.starts_with("<@")
+}
+
+priv fn reply(m: Message, said: str) needs { World } { let _ = one(discord("POST", "channels/${m.channel_id}/messages", std.json.encode(answer_to(m.id, said, m.id)))) }
+
+priv const MOST_NICKS: u64 = 12
+
+priv fn nicknames(server: str, known: Vec<Nick>, people: Vec<User>) -> Vec<Nick> needs { World } {
+    let all = known.clone()
+    let missing: Vec<str> = []
+    for u in people { if !u.bot && missing.len() < MOST_NICKS && !all.any({ n => n.id == u.id }) { missing.push(u.id.clone()) } }
+    for reply in World.send([discord("GET", "guilds/$server/members/$id") for id in missing]) {
+        let found = reply.read<Member>() catch { Trouble { .. } => continue }
+        if found.user is .Some(u) { all.push(Nick { id: u.id.clone(), nick: "${found.nick ?? ""}" }) }
+    }
+    all
+}
+
+pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> needs { Store, World } fails { Broken } {
+    let .Some(server) = m.guild_id else { return .None }
+    if m.author.bot || m.webhook_id is .Some(_) || !is_for(m, me) { return .None }
+    let s = settings()?
+    let asked = Asked { message: m.id.clone(), server: server.clone(), channel: m.channel_id.clone(), user: m.author.id.clone(), name: m.speaker() }
+    match admit(asked, s, now)? {
+        .Ignore => return .None,
+        .Slow { tell } => {
+            if tell { let _ = one(discord("PUT", "channels/${m.channel_id}/messages/${m.id}/reactions/%E2%8F%B3/@me")) }
+            return .None
+        },
+        .Wait { until, most, minutes } => {
+            reply(m, "Slow mode is on here: $most ${if most == 1 { "question" } else { "questions" }} per person in $minutes ${if minutes == 1 { "minute" } else { "minutes" }}. I'm yours again <t:${until / 1_000 + 1}:R>.")
+            return .None
+        },
+        .Broke(why) => { reply(m, why); return .None },
+        .Go(_) => {},
+    }
+    let question = m.content.replace("<@$me>", "").replace("<@!$me>", "").trim()
+    let quoted = if m.referenced_message is .Some(q) { "${q.content}${told(q, 1_500)}" } else { "" }
+    if question == "" {
+        question = if !m.attachments.is_empty() || !m.embeds.is_empty() || !m.sticker_items.is_empty() { "(no words, only what they sent along. Say something about it, like a friend who is shown something)" } else if m.referenced_message is .Some(_) { "(no words, only a reply that calls you. They want your take on the message they reply to)" } else { "(no words, only a ping. Answer what is going on in <chat>, or just say hey)" }
+    }
+    let calls = looks(server)
+    calls.push(put_to_guard(s, "$question${extras([], m.embeds, 1_500)}", quoted))
+    calls.push(discord("GET", "channels/${m.channel_id}/messages?limit=100&before=${m.id}"))
+    calls.push(discord("POST", "channels/${m.channel_id}/typing"))
+    let replies = World.send(calls)
+    if replies.len() < 5 { settle(m.id, "failed", GUARD_COST)?; return .None }
+    let p = placed(replies[0], replies[1], replies[2], m.channel_id) catch { Trouble { why } => { settle(m.id, "failed", GUARD_COST)?; reply(m, "$why."); return .None }, Broken { why } => fail Broken { why } }
+    if judged_twice(replies[3]) { add_cost(m.id, GUARD_COST)? }
+    let first = ruling(s, replies[3])
+    if first is .No { .. } {
+        let around: Vec<Quoted> = replies[4].read<Vec<Quoted>>() catch { Trouble { .. } => [] }
+        add_cost(m.id, GUARD_COST)?
+        first = ruling(s, one(put_to_guard(s, question, quoted, talk_before(around, me))))
+    }
+    match first {
+        .Fine => {},
+        .No { why, is_trick } => {
+            settle(m.id, if is_trick { "tricked" } else { "refused" }, GUARD_COST)?
+            let is_blocked = is_trick && strike(m.author.id, now)?
+            reply(m, if is_blocked { "$why I'll leave it at that for ten minutes." } else { why })
+            return .None
+        },
+        .Unsure => {
+            settle(m.id, "failed", GUARD_COST)?
+            reply(m, "I couldn't check that request just now, so I'd rather not answer it. Try again in a moment.")
+            return .None
+        },
+    }
+    let who = Person { id: m.author.id.clone(), roles: if m.member is .Some(member) { member.roles.clone() } else { [] } }
+    let .Some(allowed) = allowed_in(server)? else { settle(m.id, "failed", GUARD_COST)?; return .None }
+    let powers = p.server.powers_in(p.here, who)
+    asked.channel = p.here.id.clone()
+    let details = std.json.encode(Job { asked: asked.clone(), at: m.channel_id.clone(), roles: who.roles.clone(), me: me.clone(), question: question.clone() })
+    run("UPDATE asks SET state = 'running', channel = ?, details = ? WHERE message = ?", [text(asked.channel), text(details), text(m.id)])?
+    let recent: Vec<Quoted> = if p.server.reads(p.here, who) { replies[4].read<Vec<Quoted>>() catch { Trouble { .. } => [] } } else { [] }
+    let since = fresh_since("fresh:${m.channel_id}")?
+    let since_mine = fresh_since("fresh")?
+    recent = recent.filter({ q =>
+        let at = std.num.parse_u64(q.id) ?? 0
+        at > since && (q.author.id != me || at > since_mine)
+    })
+    let about: Option<Quoted> = .None
+    let above: Vec<Quoted> = []
+    if p.here.id != m.channel_id && p.server.reads(p.here, who) {
+        for q in one(discord("GET", "channels/${p.here.id}/messages?around=${m.channel_id}&limit=15")).read<Vec<Quoted>>() catch { Trouble { .. } => [] } {
+            if q.id == m.channel_id { about = .Some(q.clone()) } else { above.push(q.clone()) }
+        }
+    }
+    let open = p.server.quotable(p.here, who)
+    let reads = p.server.reads(p.here, who)
+    if reads && !open.contains(asked.channel) { open.push(asked.channel.clone()) }
+    let work: Vec<Work> = if reads { recent_work(m.channel_id, std.num.max(since, since_mine), now)? } else { [] }
+    let past = [t.clone() for t in search_talks(server, question, who.id, open, 4)? if t.at < now.saturating_sub(HOUR_MS) && t.at > sent_at("$since_mine") && (t.channel != asked.channel || t.at > sent_at("$since"))]
+    let model = model_named(s.model) catch { Unknown { why } => fail Broken { why } }
+    let links = linked(server)?
+    let others: Vec<Guild> = if links.is_empty() { [] } else { guilds().filter({ g => links.contains(g.id) }) }
+    let people = present(m, recent, me)
+    let nicks = nicknames(server, known, people)
+    let heard = m.clone()
+    heard.author.named(nicks)
+    for u in mut heard.mentions { u.named(nicks) }
+    if m.referenced_message is .Some(q) {
+        let quote = q.clone()
+        quote.author.named(nicks)
+        for u in mut quote.mentions { u.named(nicks) }
+        heard.referenced_message = .Some(quote)
+    }
+    for q in mut recent {
+        q.author.named(nicks)
+        for u in mut q.mentions { u.named(nicks) }
+    }
+    let games = players_of([u.id.clone() for u in people if u.id == who.id || nicks.any({ n => n.id == u.id })], server)?
+    let has_ranks = ranks_for(server)? != ""
+    let about_here = about_server(p.server, p.here, who.id)?
+    let scene = Scene { season: running_season()?, has_ranks, work, past, games, about, above, place: p, m: heard, question, me: me.clone(), recent, others, unpinged: [u.id.clone() for u in people if wants_no_pings(u.id)?], soul: soul_of(who.id)?, own: facts_about(server, who.id, open, 12)?, shared: facts_about(server, EVERYONE, open, 12)?, powers }
+    let seen = pictures(scene.m, scene.about, scene.recent, me)
+    .Some(Start { pictures: seen, message: m.id.clone(), model, user: who.id.clone(), instructions: "$INSTRUCTIONS\n\n$SLANG\n\n$WYNNCRAFT${voice(s.persona)}", about_here, opening: opening(scene), tools: tools(s, allowed, SEND | SEND_POLLS | (if allowed.moderation { powers } else { 0 })), turns: s.turns, scripts: allowed.scripts, context: s.context * 1_000, output: ANSWER_TOKENS, thinking: s.thinking.clone() })
+}
+
+pub fn split(said: str, most: u64) -> Vec<str> {
+    let parts: Vec<str> = []
+    let rest = said.trim()
+    while rest.len() > most {
+        let cut = rest.floor_char_boundary(most)
+        let head = "${rest[..cut]}"
+        let at = if (try head.rsplit_once("\n")) is .Ok(pair) && pair.before.len() > most / 3 { pair.before.len() } else if (try head.rsplit_once(" ")) is .Ok(pair) && pair.before.len() > most / 3 { pair.before.len() } else { cut }
+        parts.push("${rest[..at]}")
+        rest = "${rest[at..]}".trim()
+    }
+    if rest != "" { parts.push(rest) }
+    parts
+}
+
+@derive(std.Json)
+pub struct Ended { pub message: str, pub said: str = "", pub cost: u64 = 0, pub uncounted: u64 = 0, pub why: str = "", pub tokens: Tokens = Tokens {} }
+
+priv const PINGS_AN_HOUR: u64 = 3
+
+priv fn may_ping(users: Vec<str>, now: u64) -> Vec<str> needs { Store } fails { Broken } {
+    let out: Vec<str> = []
+    for u in users {
+        if wants_no_pings(u)? || number("SELECT count(*) FROM pings WHERE user = ? AND at > ?", [text(u), int(now.saturating_sub(HOUR_MS))])? >= PINGS_AN_HOUR { continue }
+        run("INSERT INTO pings (user, at) VALUES (?, ?)", [text(u), int(now)])?
+        out.push(u.clone())
+    }
+    out
+}
+
+pub fn pinged(said: str) -> Vec<str> {
+    let users: Vec<str> = []
+    for piece in said.split("<@") {
+        let id = (piece.split_once(">") catch { NotFound => continue }).before.trim_matches("!")
+        if is_id(id) && !users.contains(id) && users.len() < MOST_PINGS { users.push(id) }
+    }
+    users
+}
+
+priv const MOST_REACTIONS_GIVEN: u64 = 3
+
+priv fn with_faces(said: str, faces: Vec<Face>) -> str {
+    let out = said.clone()
+    for f in faces { if f.available && out.contains(":${f.name}:") && !out.contains("<:${f.name}:") && !out.contains("<a:${f.name}:") { out = out.replace(":${f.name}:", "<${if f.animated { "a" } else { "" }}:${f.name}:${f.id}>") } }
+    out
+}
+
+pub fn without_lone_ping(said: str, asker: str) -> str { std.text.join(["$l" for l in said.split("\n") if l.trim() != "<@$asker>" && l.trim() != "<@!$asker>"], "\n").trim() }
+
+pub fn first_reactions(answer: str) -> (str, Vec<str>) {
+    let said = answer.trim()
+    if said == "SILENT" { return ("", []) }
+    if !said.starts_with("REACT ") { return (said, []) }
+    let (line, rest): (str, str) = if (try said.split_once("\n")) is .Ok(cut) { (cut.before.clone(), cut.after.trim()) } else { (said.clone(), "") }
+    let faces: Vec<str> = []
+    for word in line.replace("REACT", "").trim().split(" ") { if word != "" && word.len() <= 60 && faces.len() < MOST_REACTIONS_GIVEN { faces.push("$word") } }
+    (rest, faces)
+}
+
+priv fn reactions(said: str, j: Job) -> (str, Vec<str>) needs { World } {
+    let (rest, wanted) = first_reactions(said)
+    if wanted.is_empty() && !rest.contains(":") { return (rest, wanted) }
+    let known = (one(looks(j.asked.server)[0]).read<Server>() catch { Trouble { .. } => Server { id: "" } }).emojis
+    let faces: Vec<str> = []
+    for w in wanted { faces.push(face_of(w, known)) }
+    (with_faces(rest, known), faces)
+}
+
+pub fn finish(e: Ended, now: u64) needs { Store, World } fails { Broken } {
+    let j = job(e.message) catch { Trouble { .. } => return, Broken { why } => fail Broken { why } }
+    let said = if e.said.trim() == "" { "I couldn't finish that one${if e.why == "" { "" } else { " (${clipped(e.why, 120)})" }}. Ask me again, maybe in smaller pieces." } else { e.said.clone() }
+    let (said, faces) = reactions(without_lone_ping(said, j.asked.user), j)
+    said = said.replace("@everyone", "@\u{200b}everyone").replace("@here", "@\u{200b}here")
+    let plain = said.clone()
+    said = with_clocks(said, sent_at(e.message))
+    faces = faces.filter({ face => one(discord("PUT", "channels/${j.at}/messages/${e.message}/reactions/${escaped(face)}/@me")).is_fine() })
+    if said == "" {
+        let _ = over_draft(e.message, j.at, "", false, [])?
+        keep_talk(e.message, clipped(j.question, 2_000), if faces.is_empty() { "(nothing)" } else { "(only a reaction, ${std.text.join(faces, " ")})" })?
+        return close(e, true)?
+    }
+    let files = [File { name: r.text(0), body: r.text(1) } for r in Store.rows("SELECT name, body FROM files WHERE message = ?", [text(e.message)])?]
+    let parts = split(said, LONGEST_POST)
+    if parts.len() > MOST_POSTS {
+        files.push(File { name: "answer.md", body: said.clone() })
+        parts.truncate(1)
+    }
+    move_on(e.message, "posting")?
+    let last = parts.len() - 1
+    let sent: u64 = 0
+    for at in 0..parts.len() {
+        let post = answer_to(e.message, parts[at], "${e.message}-$at")
+        if at == 0 {
+            post.allowed_mentions.users = may_ping(pinged(parts[at]), now)?
+            let own: Vec<File> = if last == 0 { files.clone() } else { [] }
+            if over_draft(e.message, j.at, parts[at], post.allowed_mentions.users.is_empty(), own)? { sent += 1; continue }
+        }
+        let call = discord("POST", "channels/${j.at}/messages", std.json.encode(post))
+        if at == last { call.files = std.mem.take(mut files) }
+        if !one(call).is_fine() { break }
+        sent += 1
+    }
+    let is_told = sent > 0 && e.said.trim() != ""
+    if is_told {
+        let kept = if sent == parts.len() { plain } else { std.text.join(parts.slice(0, sent), "\n") }
+        close_work(e.message, j.at, clipped(kept, 700))?
+        keep_talk(e.message, clipped(j.question, 2_000), clipped(kept, 6_000))?
+    }
+    close(e, is_told)?
+}
+
+priv fn close(e: Ended, is_told: bool) needs { Store } fails { Broken } {
+    if e.uncounted > 0 { run("UPDATE asks SET cost = cost + held, held = 0 WHERE message = ?", [text(e.message)])? }
+    if e.cost > 0 { keep_spent(e.message, "answer", e.cost, e.tokens)? }
+    settle(e.message, if is_told { "done" } else { "failed" }, if e.uncounted > 0 { 0 } else { e.cost + GUARD_COST })?
+    run("DELETE FROM drafts WHERE message = ?", [text(e.message)])?
+}

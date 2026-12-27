@@ -1,0 +1,137 @@
+namespace greg
+
+@derive(std.Json)
+pub struct Player { pub d: str, pub n: str, pub u: str, pub r: str = "" }
+
+@derive(std.Json)
+priv struct Account { id: str = "" }
+
+@derive(std.Json)
+priv struct Profile { uuid: str = "", username: str = "" }
+
+@derive(std.Json)
+priv struct Seat { key: str = "", level: str = "" }
+
+@derive(std.Json)
+priv struct Standing { progression_rank: Option<str> = .None, in_game_rank: Option<str> = .None, leadership: Option<str> = .None, branches: Vec<Seat> = [] }
+
+@derive(std.Json)
+priv struct Linked { discord: Option<Account> = .None, minecraft: Option<Profile> = .None, summary: Option<Standing> = .None }
+
+@derive(std.Json)
+priv struct Title { key: str = "", label: str = "", category: str = "", source_guild_id: str = "", legacy: bool = false, position: Option<i64> = .None }
+
+@derive(std.Json)
+priv struct Catalog { roles: Vec<Title> = [] }
+
+@derive(std.Json)
+priv struct Profiles { profiles: Vec<Linked> = [], catalog: Option<Catalog> = .None }
+
+@derive(std.Json)
+priv struct Ranks { servers: Vec<str> = [], told: str = "" }
+
+priv const LADDERS: [(str, str); 8] = [
+    ("progression_rank", "Community ranks, highest first"), ("leadership", "Leadership, highest first"), ("in_game_rank", "Ranks in the game, highest first"), ("branch", "Branches, the teams that run things"),
+    ("branch_responsibility", "Jobs inside branches"), ("insignia", "Insignia for contribution, highest first"), ("war_honour", "War honours, highest first"), ("membership_status", "Kinds of members"),
+]
+
+priv fn ladder(roles: Vec<Title>, category: str) -> str {
+    let steps = roles.filter({ t => t.category == category })
+    steps.sort_by { a, b => (b.position ?? 0).cmp(a.position ?? 0) }
+    let names: Vec<str> = []
+    for t in steps { let name = if t.legacy { "${t.label} (old, no longer given)" } else { t.label.clone() }; if !names.contains(name) { names.push(name) } }
+    std.text.join(names, ", ")
+}
+
+priv fn label_of(roles: Vec<Title>, key: Option<str>) -> str {
+    if key is .Some(k) { for t in roles { if t.key == k { return t.label.clone() } } }
+    ""
+}
+
+priv fn standing(l: Linked, roles: Vec<Title>) -> str {
+    let s = l.summary ?? return ""
+    let out: Vec<str> = []
+    for name in [label_of(roles, s.progression_rank), label_of(roles, s.leadership)] { if name != "" && !out.contains(name) { out.push(name.clone()) } }
+    let rank = label_of(roles, s.in_game_rank)
+    if rank != "" { out.push("$rank in the game") }
+    for b in s.branches { let name = label_of(roles, .Some(b.key.clone())); if name != "" { out.push(name) } }
+    std.text.join(out, ", ")
+}
+
+pub fn ranks_for(server: str) -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT value FROM kept WHERE key = 'ranks'", [])?
+    if rows.is_empty() { return "" }
+    let ranks = std.json.decode<Ranks>(rows[0].text(0)) catch { std.json.Bad { .. } => return "" }
+    if ranks.servers.contains(server) { ranks.told.clone() } else { "" }
+}
+
+priv fn keep_ranks(c: Catalog) needs { Store } fails { Broken } {
+    let ranks = Ranks {}
+    let lines: Vec<str> = []
+    for t in c.roles { if t.source_guild_id != "" && !ranks.servers.contains(t.source_guild_id) { ranks.servers.push(t.source_guild_id.clone()) } }
+    for (category, about) in LADDERS {
+        let names = ladder(c.roles, "$category")
+        if names != "" { lines.push("- $about: $names.") }
+    }
+    ranks.told = std.text.join(lines, "\n")
+    if !lines.is_empty() { run("INSERT INTO kept (key, value) VALUES ('ranks', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE kept.value <> excluded.value", [text(std.json.encode(ranks))])? }
+}
+
+priv fn listed_players(from: Profiles) -> Vec<Player> {
+    let out: Vec<Player> = []
+    let roles: Vec<Title> = if from.catalog is .Some(c) { c.roles.clone() } else { [] }
+    for l in from.profiles { if l.discord is .Some(d) && l.minecraft is .Some(m) && is_id(d.id) && m.username != "" { out.push(Player { d: d.id.clone(), n: m.username.clone(), u: m.uuid.clone(), r: standing(l, roles) }) } }
+    out
+}
+
+@derive(std.Json)
+priv struct Tie { discord_user_id: str, minecraft_uuid: str, minecraft_username: str }
+
+@derive(std.Json)
+priv struct Ties { guild_id: str, links: Vec<Tie> }
+
+priv fn learn_links() needs { Store, World } fails { Broken } {
+    let all = one(Call { to: "odyssey", path: "links" }).read<Ties>() catch { Trouble { .. } => return }
+    let found = std.json.encode(all.links)
+    run("INSERT INTO linked (server, discord, name, uuid) SELECT ?, value ->> 'discord_user_id', value ->> 'minecraft_username', value ->> 'minecraft_uuid' FROM json_each(?) WHERE true ON CONFLICT (server, discord) DO UPDATE SET name = excluded.name, uuid = excluded.uuid WHERE name <> excluded.name OR uuid <> excluded.uuid", [text(all.guild_id), text(found)])?
+    run("DELETE FROM linked WHERE server = ? AND discord NOT IN (SELECT value ->> 'discord_user_id' FROM json_each(?))", [text(all.guild_id), text(found)])?
+}
+
+pub fn learn_names() needs { Store, World } fails { Broken } {
+    learn_links()?
+    let all = one(Call { to: "sequoia", path: "v1/rank-profiles?scope=linked" }).read<Profiles>() catch { Trouble { .. } => return }
+    if all.catalog is .Some(c) { keep_ranks(c)? }
+    let found = listed_players(all)
+    if found.is_empty() { return }
+    let all_found = std.json.encode(found)
+    run("INSERT INTO players (discord, name, uuid, ranks) SELECT value ->> 'd', value ->> 'n', value ->> 'u', value ->> 'r' FROM json_each(?) WHERE true ON CONFLICT (discord, uuid) DO UPDATE SET name = excluded.name, ranks = excluded.ranks WHERE name <> excluded.name OR ranks <> excluded.ranks", [text(all_found)])?
+    run("DELETE FROM players WHERE (discord, uuid) NOT IN (SELECT value ->> 'd', value ->> 'u' FROM json_each(?))", [text(all_found)])?
+}
+
+priv fn players(rows: Vec<Row>) -> Vec<Player> { [Player { d: r.text(0), n: r.text(1), u: r.text(2), r: r.text(3) } for r in rows] }
+
+pub fn players_of(ids: Vec<str>, server: str) -> Vec<Player> needs { Store } fails { Broken } {
+    players(Store.rows("SELECT discord, name, uuid, coalesce((SELECT ranks FROM players WHERE players.discord = linked.discord AND players.uuid = linked.uuid), '') FROM linked WHERE server = ?1 AND discord IN (SELECT value FROM json_each(?2)) UNION ALL SELECT discord, name, uuid, ranks FROM players WHERE discord IN (SELECT value FROM json_each(?2)) AND discord NOT IN (SELECT discord FROM linked WHERE server = ?1)", [text(server), text(std.json.encode(ids))])?)
+}
+
+pub fn players_named(name: str, server: str) -> Vec<Player> needs { Store } fails { Broken } {
+    players(Store.rows("SELECT * FROM (SELECT discord, name, uuid, '' FROM linked WHERE server = ?1 AND instr(lower(name), ?2) = 1 UNION SELECT discord, name, uuid, ranks FROM players WHERE instr(lower(name), ?2) = 1) ORDER BY length(name) LIMIT 5", [text(server), text(name.lower())])?)
+}
+
+pub fn game_name(known: Vec<Player>, id: str) -> str {
+    for p in known { if p.d == id { return p.n.clone() } }
+    ""
+}
+
+pub fn account(j: Job, id: str) -> Player needs { Store, World } fails { Broken, Trouble } {
+    if id != j.asked.user {
+        if !one(discord("GET", "guilds/${j.asked.server}/members/$id")).is_fine() { fail Trouble { why: "That person is not in this server" } }
+    }
+    let known = players_of([id.clone()], j.asked.server)?
+    if known.is_empty() && number("SELECT count(*) FROM linked WHERE server = ?", [text(j.asked.server)])? > 0 {
+        learn_links()?
+        known = players_of([id.clone()], j.asked.server)?
+    }
+    if known.is_empty() { known = listed_players(one(Call { to: "sequoia", path: "v1/rank-profiles/discord/$id" }).read<Profiles>() catch { Trouble { .. } => Profiles {} }) }
+    known.try_pop() ?? fail Trouble { why: "That Discord account is not linked to a Minecraft name. If the request or their name here gives one, call again with that name instead of the id" }
+}

@@ -1,0 +1,78 @@
+namespace builds
+
+pub const SHOWN: [str; 34] = ["mr", "ms", "ls", "maxMana", "sdPct", "sdRaw", "mdPct", "mdRaw", "damPct", "damRaw", "eDamPct", "tDamPct", "wDamPct", "fDamPct", "aDamPct", "rDamPct", "rSdRaw", "critDamPct", "poison", "atkTier", "healPct", "spd", "spRaw1", "spPct1", "spRaw2", "spPct2", "spRaw3", "spPct3", "spRaw4", "spPct4", "xpb", "lb", "eSteal", "jh"]
+
+pub fn slot_of(kind: str) -> str { if is_weapon(kind) { "weapon" } else { kind.clone() } }
+
+priv fn stat_key(said: str) -> str {
+    let low = said.trim().lower().replace("_", " ")
+    for key in SHOWN { if low == key.lower() || low == told_name("$key").lower() || low == told_name("$key").lower().replace(" %", "") { return "$key" } }
+    for key in ["hp", "hpBonus", "hprRaw", "hprPct", "str", "dex", "int", "def", "agi", "eDef", "tDef", "wDef", "fDef", "aDef", "thorns", "ref", "expd", "sprint", "sprintReg", "lq", "aSdPct", "eSdPct", "tSdPct", "wSdPct", "fSdPct", "rSdPct"] { if low == key.lower() || low == told_name("$key").lower() || low == told_name("$key").lower().replace(" %", "") { return "$key" } }
+    match low { "dps" => "dps", "health" | "hp" => "hp", "speed" | "walk speed" => "spd", "xp" => "xpb", "loot" => "lb", "defense" => "def", other => other.clone() }
+}
+
+priv fn worth(g: Gear, key: str) -> f64 { if key == "dps" { g.dps } else if key == "hp" { g.stat("hp") + g.stat("hpBonus") } else { g.stat(key) } }
+
+pub fn listed(a: Ask, d: Data) -> str fails { Broken } {
+    let keys = [stat_key(b) for b in a.by]
+    let needs: Vec<(str, f64)> = []
+    for n in a.need {
+        let parts = n.split_once(">=") catch { NotFound => fail Broken { why: "Write a need like: mana regen >= 10" } }
+        needs.push((stat_key(parts.before), std.num.parse_f64(parts.after.trim()) ?? 0.0))
+    }
+    let slot = a.slot.trim().lower()
+    let class = a.class.trim().lower()
+    let name = a.name.trim().lower()
+    let found: Vec<Gear> = []
+    for g in d.stock.gear {
+        if g.level < a.min_level || g.level > a.max_level { continue }
+        if slot != "" && g.kind != slot && !(slot == "weapon" && is_weapon(g.kind)) { continue }
+        if class != "" && g.class != "" && g.class != class { continue }
+        if name != "" && !g.name.lower().contains(name) { continue }
+        if needs.any({ n => worth(g, n.0) < n.1 }) { continue }
+        if !keys.is_empty() && keys.all({ k => worth(g, k) <= 0.0 }) { continue }
+        found.push(g.clone())
+    }
+    if found.is_empty() { fail Broken { why: "No item fits all of that" } }
+    let tops: Vec<f64> = [1.0 for _ in keys]
+    for at in 0..keys.len() { for g in found { tops[at] = tops[at].max(worth(g, keys[at])) } }
+    let score: Vec<f64> = [0.0 for _ in found]
+    for n in 0..found.len() { for at in 0..keys.len() { score[n] += worth(found[n], keys[at]) / tops[at] } }
+    let order = [n for n in 0..found.len()]
+    order.sort_by { x, y => if score[x] > score[y] { .Less } else if score[x] < score[y] { .Greater } else { found[y].level.cmp(found[x].level) } }
+    let count = found.len()
+    order.truncate(std.num.clamp(a.count, 1, 20))
+    "$count items fit${if keys.is_empty() { "" } else { ", best first by ${std.text.join([told_name(k) for k in keys], " and ")}" }}. Stats are the best rolls:\n${std.text.join(["- ${found[n].told()}" for n in order], "\n")}"
+}
+
+priv fn distance(a: str, b: str) -> u64 {
+    let row = [n for n in 0..b.len() + 1]
+    for x in 0..a.len() {
+        let corner = row[0]
+        row[0] = x + 1
+        for y in 0..b.len() {
+            let own = std.num.min(std.num.min(row[y], row[y + 1]) + 1, corner + (if a.byte(x) == b.byte(y) { 0 } else { 1 }))
+            corner = row[y + 1]
+            row[y + 1] = own
+        }
+    }
+    row[b.len()]
+}
+
+pub fn named_gear(all: Vec<Gear>, said: str) -> Gear fails { Broken } {
+    let low = said.trim().lower()
+    for g in all { if g.name.lower() == low { return g.clone() } }
+    let close = [g.clone() for g in all if low.len() > 2 && (g.name.lower().starts_with(low) || low.len() > 3 && g.name.lower().contains(low))]
+    if close.is_empty() && low.len() > 4 {
+        let best: u64 = 3
+        for g in all {
+            if g.name.len() + 2 < low.len() || low.len() + 2 < g.name.len() { continue }
+            let own = distance(g.name.lower(), low)
+            if own < best { best = own; close = [] }
+            if own == best && own < 3 { close.push(g.clone()) }
+        }
+    }
+    if close.len() == 1 { return close[0].clone() }
+    if close.is_empty() { fail Broken { why: "There is no item called $said" } }
+    fail Broken { why: "Several items fit $said: ${std.text.join([g.name.clone() for g in close.slice(0, std.num.min(close.len(), 6))], ", ")}" }
+}

@@ -1,0 +1,86 @@
+namespace greg
+
+pub enum Cell { Null, Int(i64), Text(str) }
+
+pub struct Broken { pub why: str }
+
+pub struct Row { pub cells: Vec<Cell> = [] }
+
+pub service Store {
+    fn rows(statement: str, values: [Cell]) -> Vec<Row> fails { Broken };
+}
+
+impl std.Json for Cell {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Null => std.Json.to_json(Option<str>.None, mut out, mut at),
+            .Int(n) => std.Json.to_json(n, mut out, mut at),
+            .Text(text) => std.Json.to_json(text, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let value: std.json.Value = std.Json.from_json_at(bytes, mut at, depth)?
+        match value {
+            .Str(text) => .Text(text.clone()),
+            .Number(_) => .Int(std.num.parse_i64(value.encode()) ?? 0),
+            _ => .Null,
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { .Null }
+}
+
+pub fn Row.text(r: Row, at: u64) -> str { if r.cells.get_view(at) is .Some(.Text(text)) { text.clone() } else { "" } }
+
+pub fn Row.int(r: Row, at: u64) -> i64 { if r.cells.get_view(at) is .Some(.Int(n)) { n } else { 0 } }
+
+pub fn Row.count(r: Row, at: u64) -> u64 { std.num.max(r.int(at), 0).to_u64() }
+
+pub fn text(value: str) -> Cell { .Text(value.clone()) }
+
+pub fn int(value: u64) -> Cell { .Int(value.to_i64()) }
+
+priv fn run(statement: str, values: [Cell]) needs { Store } fails { Broken } { let _ = Store.rows(statement, values)? }
+
+priv fn number(statement: str, values: [Cell]) -> u64 needs { Store } fails { Broken } {
+    let rows = Store.rows(statement, values)?
+    if rows.is_empty() { 0 } else { rows[0].count(0) }
+}
+
+priv const SCHEMA: [str; 30] = [
+    "CREATE TABLE IF NOT EXISTS kept (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, moderation INTEGER NOT NULL DEFAULT 0, scripts INTEGER NOT NULL DEFAULT 0) STRICT",
+    "CREATE TABLE IF NOT EXISTS links (server TEXT NOT NULL, other TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (server, other)) STRICT",
+    "CREATE TABLE IF NOT EXISTS bounds (server TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (server, role)) STRICT",
+    "CREATE TABLE IF NOT EXISTS players (discord TEXT NOT NULL, name TEXT NOT NULL, uuid TEXT NOT NULL, ranks TEXT NOT NULL, PRIMARY KEY (discord, uuid)) STRICT, WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS linked (server TEXT NOT NULL, discord TEXT NOT NULL, name TEXT NOT NULL, uuid TEXT NOT NULL, PRIMARY KEY (server, discord)) STRICT, WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS robots (server TEXT NOT NULL, role TEXT NOT NULL, user TEXT NOT NULL, PRIMARY KEY (server, role)) STRICT",
+    "CREATE TABLE IF NOT EXISTS reaches (server TEXT NOT NULL, other TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (server, other)) STRICT",
+    "CREATE TABLE IF NOT EXISTS contexts (n INTEGER PRIMARY KEY, server TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS work (message TEXT PRIMARY KEY, place TEXT NOT NULL, at INTEGER NOT NULL, user TEXT NOT NULL, name TEXT NOT NULL, question TEXT NOT NULL, steps TEXT NOT NULL, answer TEXT NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS drafts (message TEXT PRIMARY KEY, id TEXT NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS souls (user TEXT PRIMARY KEY, soul TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS admins (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS blocked (id TEXT PRIMARY KEY, until INTEGER NOT NULL, why TEXT NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS asks (n INTEGER PRIMARY KEY, message TEXT NOT NULL UNIQUE, server TEXT NOT NULL, channel TEXT NOT NULL, user TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL, held INTEGER NOT NULL DEFAULT 0, cost INTEGER NOT NULL DEFAULT 0, searches INTEGER NOT NULL DEFAULT 0, details TEXT NOT NULL DEFAULT '') STRICT",
+    "CREATE INDEX IF NOT EXISTS asks_by_user ON asks (user, at)",
+    "CREATE INDEX IF NOT EXISTS asks_by_server ON asks (server, at)",
+    "CREATE INDEX IF NOT EXISTS asks_by_time ON asks (at)",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS talks USING fts5(question, answer, tokenize='porter unicode61')",
+    "CREATE TABLE IF NOT EXISTS memories (n INTEGER PRIMARY KEY, server TEXT NOT NULL, channel TEXT NOT NULL, about TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+    "CREATE INDEX IF NOT EXISTS memories_by_subject ON memories (server, about)",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS facts USING fts5(fact, tokenize='porter unicode61')",
+    "CREATE TABLE IF NOT EXISTS approvals (n INTEGER PRIMARY KEY, message TEXT NOT NULL, call TEXT NOT NULL, task INTEGER NOT NULL, tool TEXT NOT NULL, arguments TEXT NOT NULL, state TEXT NOT NULL, until INTEGER NOT NULL, card TEXT NOT NULL DEFAULT '', UNIQUE (message, call)) STRICT",
+    "CREATE TABLE IF NOT EXISTS pages (query TEXT PRIMARY KEY, answer TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS spent (message TEXT NOT NULL, kind TEXT NOT NULL, cost INTEGER NOT NULL, fresh INTEGER NOT NULL, written INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, PRIMARY KEY (message, kind)) STRICT, WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS slow (channel TEXT PRIMARY KEY, most INTEGER NOT NULL, minutes INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS turns (channel TEXT NOT NULL, user TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS unpinged (user TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS pings (user TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS files (message TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (message, name)) STRICT",
+]
+
+pub fn prepare() needs { Store } fails { Broken } {
+    for statement in SCHEMA { run(statement, [])? }
+    run("DELETE FROM asks WHERE state = 'checking'", [])?
+}

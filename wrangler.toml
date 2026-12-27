@@ -1,0 +1,50 @@
+name = "greg"
+main = "build/index.js"
+compatibility_date = "2026-10-11"
+workers_dev = false
+preview_urls = false
+no_bundle = true
+
+[[rules]]
+type = "ESModule"
+globs = ["*.js", "*.mjs"]
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["*.wasm"]
+fallthrough = false
+
+[triggers]
+crons = ["* * * * *"]
+
+[ai]
+binding = "AI"
+
+[images]
+binding = "IMAGES"
+
+[media]
+binding = "MEDIA"
+
+[[durable_objects.bindings]]
+name = "GREG"
+class_name = "Greg"
+
+[[durable_objects.bindings]]
+name = "GATE"
+class_name = "Gate"
+script_name = "greg-gate"
+
+[[durable_objects.bindings]]
+name = "ASK"
+class_name = "Ask"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Greg", "Ask"]
+
+[observability]
+enabled = true
+
+[version_metadata]
+binding = "VERSION"

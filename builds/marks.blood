@@ -1,0 +1,57 @@
+namespace builds
+
+pub const MARKS: u64 = 120
+pub const COLUMNS: [str; 7] = ["n", "e", "t", "w", "f", "a", "r"]
+priv const ROWS: [str; 9] = ["SdPct", "MdPct", "DamPct", "SdRaw", "MdRaw", "DamRaw", "DamAddMin", "DamAddMax", "ConvBase"]
+pub const RAINBOW: u64 = 6
+pub const ALL: u64 = 7
+pub const SD_PCT: u64 = 0
+pub const MD_PCT: u64 = 8
+pub const DAM_PCT: u64 = 16
+pub const SD_RAW: u64 = 24
+pub const MD_RAW: u64 = 32
+pub const DAM_RAW: u64 = 40
+pub const ADD_MIN: u64 = 48
+pub const ADD_MAX: u64 = 56
+pub const CONV: u64 = 64
+priv const REST: [str; 44] = ["str", "dex", "int", "def", "agi", "hp", "hpBonus", "hprRaw", "hprPct", "mr", "ms", "ls", "maxMana", "spd", "poison", "atkTier", "critDamPct", "healPct", "eDef", "tDef", "wDef", "fDef", "aDef", "eDefPct", "tDefPct", "wDefPct", "fDefPct", "aDefPct", "rDefPct", "agiDef", "spRaw1", "spRaw2", "spRaw3", "spRaw4", "spPct1", "spPct2", "spPct3", "spPct4", "spPct1Final", "spPct2Final", "spPct3Final", "spPct4Final", "xpb", "lb"]
+pub const STR: u64 = 72
+pub const HP: u64 = 77
+pub const HP_BONUS: u64 = 78
+pub const HPR_RAW: u64 = 79
+pub const HPR_PCT: u64 = 80
+pub const MR: u64 = 81
+pub const MS: u64 = 82
+pub const LS: u64 = 83
+pub const MAX_MANA: u64 = 84
+pub const SPD: u64 = 85
+pub const POISON: u64 = 86
+pub const TIER: u64 = 87
+pub const CRIT: u64 = 88
+pub const HEAL: u64 = 89
+pub const E_DEF: u64 = 90
+pub const E_DEF_PCT: u64 = 95
+pub const R_DEF_PCT: u64 = 100
+pub const SP_RAW: u64 = 101
+pub const SP_PCT: u64 = 105
+pub const SP_FINAL: u64 = 109
+pub const XP: u64 = 114
+pub const LOOT: u64 = 115
+
+pub fn mark_names() -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for row in 0..ROWS.len() {
+        for column in 0..COLUMNS.len() { out.insert("${COLUMNS[column]}${ROWS[row]}", row * 8 + column) }
+        out.insert("${ROWS[row][0..1].lower()}${ROWS[row][1..]}", row * 8 + ALL)
+    }
+    for n in 0..REST.len() { out.insert("${REST[n]}", STR + n) }
+    out
+}
+
+pub fn marks_of(g: Gear, names: Map<str, u64>) -> Vec<(u64, f64)> {
+    let out: Vec<(u64, f64)> = []
+    for s in g.stats { if s.value != 0.0 && names.get_cloned(s.name) is .Some(at) { out.push((at, s.value)) } }
+    out
+}
+
+pub fn add_marks(mut all: Vec<f64>, own: Vec<(u64, f64)>, times: f64) { for m in own { all[m.0] += m.1 * times } }

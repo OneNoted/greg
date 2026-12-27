@@ -1,0 +1,361 @@
+namespace greg
+
+@derive(std.Json)
+pub struct Answer { pub custom_id: str = "", pub value: Option<str> = .None, pub values: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct Labelled { pub component: Option<Answer> = .None }
+
+@derive(std.Json)
+pub struct Chosen { pub custom_id: str = "", pub values: Vec<str> = [], pub components: Vec<Labelled> = [] }
+
+@derive(std.Json)
+pub struct Interaction {
+    pub id: str
+    pub token: str
+    @std.Json(rename: "type") pub kind: u64
+    pub data: Option<Chosen> = .None
+    pub guild_id: Option<str> = .None
+    pub channel_id: Option<str> = .None
+    pub member: Option<Member> = .None
+    pub user: Option<User> = .None
+}
+
+@derive(std.Json)
+priv struct Whisper { content: str, flags: u64 = 64, allowed_mentions: Mentions = Mentions {} }
+
+@derive(std.Json)
+priv struct Callback { @std.Json(rename: "type") kind: u64 = 4, data: Whisper }
+
+priv const COMMAND: u64 = 2
+priv const COMPONENT: u64 = 3
+priv const FORM: u64 = 5
+priv const ANSWERS: u64 = 4
+priv const REPLACES: u64 = 7
+pub const NEW_LAYOUT: u64 = 1 << 15
+priv const ONLY_YOU: u64 = 1 << 6
+
+pub fn Interaction.person(i: Interaction) -> Person {
+    if i.member is .Some(m) && m.user is .Some(u) { return Person { id: u.id.clone(), roles: m.roles.clone() } }
+    Person { id: if i.user is .Some(u) { u.id.clone() } else { "" } }
+}
+
+priv fn respond(i: Interaction, body: str) needs { World } { let _ = one(discord("POST", "interactions/${i.id}/${i.token}/callback", body)) }
+
+priv fn whisper(i: Interaction, said: str) needs { World } { respond(i, std.json.encode(Callback { data: Whisper { content: clipped(said, 1_900) } })) }
+
+priv fn show(i: Interaction, components: str) needs { World } {
+    let kind = if i.kind == COMMAND { ANSWERS } else { REPLACES }
+    respond(i, "{\"type\":$kind,\"data\":{\"flags\":${NEW_LAYOUT | ONLY_YOU},\"allowed_mentions\":{\"parse\":[]},\"components\":$components}}")
+}
+
+pub fn interacted(i: Interaction, now: u64) -> Option<Signal> needs { Store, World } fails { Broken } {
+    let who = i.person()
+    if i.kind == COMMAND {
+        welcomed(i, who, now)?
+        return .None
+    }
+    let .Some(data) = i.data else { return .None }
+    if i.kind != COMPONENT && i.kind != FORM { return .None }
+    if data.custom_id.starts_with("u:") {
+        remembering(i, data, who)?
+        return .None
+    }
+    if data.custom_id.starts_with("g:") {
+        if is_admin(who.id)? { governed(i, data, who, now)? } else { whisper(i, "Only Greg's admins can do that.") }
+        return .None
+    }
+    match pressed(data.custom_id, who, now)? {
+        .NotYours => whisper(i, "Only the person who asked can press this."),
+        .Over => whisper(i, "This one is over."),
+        .Lost(why) => whisper(i, "$why."),
+        .Heard { signal, yes } => {
+            let said = if yes { "Confirmed by <@${who.id}>." } else { "<@${who.id}> said no." }
+            respond(i, "{\"type\":$REPLACES,\"data\":{\"flags\":$NEW_LAYOUT,\"allowed_mentions\":{\"parse\":[]},\"components\":${decided(said)}}}")
+            return .Some(signal.clone())
+        },
+    }
+    .None
+}
+
+priv fn welcomed(i: Interaction, who: Person, now: u64) needs { Store, World } fails { Broken } {
+    if is_admin(who.id)? {
+        front(i, "", now)?
+        return
+    }
+    if i.guild_id is .Some(server) { show(i, memory_page(server, who.id, channels_of(server, who)?, "", .No)?) } else { whisper(i, "Use this in a server.") }
+}
+
+priv fn front(i: Interaction, note: str, now: u64) needs { Store, World } fails { Broken } {
+    let here: Option<Server> = .None
+    if i.guild_id is .Some(id) {
+        here = .Some(one(discord("GET", "guilds/$id")).read<Server>() catch { Trouble { .. } => Server { id: id.clone(), name: "This server" } })
+    }
+    let page = home(here, note, now) catch {
+        Unknown { why } => decided(why),
+        Broken { why } => fail Broken { why },
+    }
+    show(i, page)
+}
+
+priv fn about_here(i: Interaction, note: str) needs { Store, World } fails { Broken } {
+    let .Some(here) = i.guild_id else { return whisper(i, "Use this in a server.") }
+    let all = guilds()
+    let name: str = "This server"
+    for g in all { if g.id == here { name = g.name.clone() } }
+    show(i, here_page(here, name, all.filter({ g => g.id != here }), note)?)
+}
+
+priv fn mind(i: Interaction, data: Chosen, who: Person, picked: str) needs { Store, World } fails { Broken } {
+    let .Some(server) = i.guild_id else { return whisper(i, "Use this in a server.") }
+    let asked = data.custom_id.rsplit_once(":") ?? return
+    let user = if data.custom_id == "g:mind" { picked.clone() } else { asked.after.clone() }
+    if !is_id(user) { return show(i, minds_page("")?) }
+    let note: str = ""
+    match "${asked.before}" {
+        "g:mind:soul" => {
+            keep_soul(user, "", 0)?
+            note = "I talk to them like to everybody else again."
+        },
+        "g:mind:fact" => {
+            for n in data.values { let _ = forget(server, user, std.num.parse_u64(n) ?? 0, false)? }
+            note = "Forgot ${data.values.len()}."
+        },
+        "g:mind:clear:yes" => {
+            forget_everywhere(user)?
+            note = "Gone, in every server."
+        },
+        _ => {},
+    }
+    show(i, mind_page(server, user, channels_of(server, who)?, note, if asked.before == "g:mind:clear" { .Asked } else { .No })?)
+}
+
+priv fn usage(i: Interaction, span: str, now: u64) needs { Store, World } fails { Broken } {
+    let names: Map<str, str> = Map.new()
+    for g in guilds() { names.insert(g.id.clone(), g.name.clone()) }
+    show(i, usage_page(span, names, now)?)
+}
+
+priv fn channels_of(server: str, who: Person) -> Vec<str> needs { Store, World } fails { Broken } {
+    let replies = World.send(looks(server))
+    if replies.len() < 3 { return [] }
+    let s = server_of(replies[0], replies[1], replies[2]) catch { Trouble { .. } => return [], Broken { why } => fail Broken { why } }
+    [c.id.clone() for c in s.channels if s.reads(c, who)]
+}
+
+priv fn remembering(i: Interaction, data: Chosen, who: Person) needs { Store, World } fails { Broken } {
+    let .Some(server) = i.guild_id else {
+        whisper(i, "Use this in a server.")
+        return
+    }
+    let note = match data.custom_id {
+        "u:forget" => {
+            let gone: u64 = 0
+            for n in data.values { if forget(server, who.id, std.num.parse_u64(n) ?? 0, false)? { gone += 1 } }
+            "Forgot $gone."
+        },
+        "u:talk" => {
+            for n in data.values { forget_talk(server, who.id, std.num.parse_u64(n) ?? 0)? }
+            "Forgot ${data.values.len()}."
+        },
+        "u:soul" => {
+            keep_soul(who.id, "", 0)?
+            "I talk to you like to everybody else again."
+        },
+        "u:shared" => {
+            if is_admin(who.id)? { for n in data.values { let _ = forget(server, EVERYONE, std.num.parse_u64(n) ?? 0, true)? } }
+            "Done."
+        },
+        "u:clear:yes" => {
+            forget_user(server, who.id)?
+            "Gone, and what we talked about too."
+        },
+        _ => "",
+    }
+    show(i, memory_page(server, who.id, channels_of(server, who)?, note, if data.custom_id == "u:clear" { .Asked } else { .No })?)
+}
+
+priv fn field(data: Chosen, name: str) -> str {
+    for l in data.components {
+        if l.component is .Some(a) && a.custom_id == name { return if a.value is .Some(said) { said.trim() } else { a.values.get_cloned(0) ?? "" } }
+    }
+    ""
+}
+
+priv fn in_cents(said: str) -> str {
+    let n = std.num.parse_f64(said.replace(",", ".").replace("$$", "").trim()) ?? return said.clone()
+    if n < 0.0 || n > 1_000_000.0 { return said.clone() }
+    "${(n * 100.0 + 0.5).to_u64()}"
+}
+
+priv fn tried(name: str, value: str) -> str needs { Store } fails { Broken } {
+    let _ = change(name, value) catch {
+        Unknown { why } => return "⚠️ $why",
+        Broken { why } => fail Broken { why },
+    }
+    "Saved."
+}
+
+priv fn changed(data: Chosen) -> str needs { Store } fails { Broken } {
+    let wrong: Vec<str> = []
+    for l in data.components {
+        let .Some(a) = l.component else { continue }
+        let said = field(data, a.custom_id)
+        let note = tried(a.custom_id, if a.custom_id.ends_with("_cents") { in_cents(said) } else { said })?
+        if note != "Saved." { wrong.push(note) }
+    }
+    if wrong.is_empty() { "Saved." } else { std.text.join(wrong, "\n") }
+}
+
+priv fn governed(i: Interaction, data: Chosen, who: Person, now: u64) needs { Store, World } fails { Broken } {
+    let here = if i.guild_id is .Some(id) { id.clone() } else { "" }
+    let picked = data.values.get_cloned(0) ?? ""
+    let is_form = i.kind == FORM
+    let note: str = ""
+    match data.custom_id {
+        "g:pause:on" => {
+            pause(true)?
+            note = "I answer nobody until you resume."
+        },
+        "g:pause:off" => {
+            pause(false)?
+            note = "I'm back."
+        },
+        "g:fresh" => {
+            let channel = i.channel_id ?? ""
+            start_fresh(channel, i.id)?
+            return show(i, channel_page(channel, "Brain flushed. Nothing said in this channel before now is in my head. I can still look it up if somebody asks.")?)
+        },
+        "g:channel" => return show(i, channel_page(i.channel_id ?? "", "")?),
+        "g:slow" if is_form => {
+            let (channel, most, minutes) = (i.channel_id.clone() ?? "", std.num.parse_u64(field(data, "most")) ?? std.u64.MAX, std.num.parse_u64(field(data, "minutes")) ?? 0)
+            if most > 1_000 || most > 0 && (minutes == 0 || minutes > 1_440) { return show(i, channel_page(channel, "⚠️ Give a whole number of questions, and 1 to 1440 minutes.")?) }
+            slow_down(channel, most, minutes)?
+            return show(i, channel_page(channel, "Saved.")?)
+        },
+        "g:slow" => return respond(i, slow_form(i.channel_id ?? "")?),
+        "g:here" => return about_here(i, "")?,
+        "g:usage" => return usage(i, picked, now)?,
+        "g:minds" => return show(i, minds_page("")?),
+        "g:minds:drop" => {
+            for user in data.values { keep_soul(user, "", 0)? }
+            return show(i, minds_page("Done. I talk to them like to everybody else again.")?)
+        },
+        other if other.starts_with("g:mind") => return mind(i, data, who, picked)?,
+        "g:server:on" => allow(here, who.id, now)?,
+        "g:server:off" => disallow(here)?,
+        "g:moderation:on" | "g:moderation:off" | "g:scripts:on" | "g:scripts:off" => {
+            switch_feature(here, data.custom_id)?
+            return about_here(i, "")?
+        },
+        "g:look" => {
+            link(here, data.values, who.id, now)?
+            return about_here(i, "Saved.")?
+        },
+        "g:reach" => return show(i, reach_page(here, "")?),
+        other if other.starts_with("g:reach:") => {
+            set_reach(here, data.custom_id.replace("g:reach:", ""), if is_id(picked) { picked } else { "" })?
+            return show(i, reach_page(here, "Saved.")?)
+        },
+        "g:bounds" => {
+            run("DELETE FROM bounds WHERE server = ?", [text(here)])?
+            run("DELETE FROM work WHERE message IN (SELECT message FROM asks WHERE server = ?)", [text(here)])?
+            for role in data.values { if is_id(role) { run("INSERT INTO bounds (server, role) VALUES (?, ?)", [text(here), text(role)])? } }
+            return about_here(i, "Saved.")?
+        },
+        "g:contexts" => return show(i, contexts_page(here, "")?),
+        "g:context:new" => return respond(i, context_form(.None)),
+        "g:context:edit" => {
+            for c in contexts_of(here)? { if "${c.n}" == picked { return respond(i, context_form(.Some(Context { n: c.n, name: c.name.clone(), body: c.body.clone(), source: c.source.clone() }))) } }
+            return show(i, contexts_page(here, "")?)
+        },
+        "g:context:drop" => {
+            drop_context(here, std.num.parse_u64(picked) ?? 0)?
+            return show(i, contexts_page(here, "Removed.")?)
+        },
+        other if is_form && other.starts_with("g:context:save:") => {
+            let n = std.num.parse_u64(data.custom_id.replace("g:context:save:", "")) ?? 0
+            keep_context(here, n, field(data, "name"), field(data, "text"), who, now) catch {
+                Trouble { why } => return show(i, contexts_page(here, "⚠️ $why.")?),
+                Broken { why } => fail Broken { why },
+            }
+            return show(i, contexts_page(here, "Saved.")?)
+        },
+        "g:model" => note = tried("model", picked)?,
+        "g:thinking" => note = tried("thinking", picked)?,
+        "g:voice" if is_form => note = changed(data)?,
+        "g:voice" if picked == "own" => return respond(i, voice_form(settings()?)),
+        "g:voice" => if picked != "kept" { note = tried("persona", picked)? },
+        "g:money" | "g:limits" if is_form => note = changed(data)?,
+        "g:money" => return respond(i, money_form(settings()?)),
+        "g:limits" => return respond(i, limits_form(settings()?)),
+        "g:servers" => return listed_servers(i, "")?,
+        "g:drop" => {
+            disallow(picked)?
+            return listed_servers(i, "I ignore that one now.")?
+        },
+        "g:add" if is_form => {
+            let id = field(data, "id")
+            allow(id, who.id, now)?
+            return listed_servers(i, if is_id(id) { "Added." } else { "⚠️ That is not a server id." })?
+        },
+        "g:add" => return respond(i, server_form()),
+        "g:people" => return show(i, people_page("", now)?),
+        "g:admins" => {
+            set_admins(data.values, who.id, now)?
+            return show(i, people_page("Saved.", now)?)
+        },
+        "g:block" => {
+            if is_admin(picked)? { return show(i, people_page("⚠️ I don't ignore admins. Take that away first.", now)?) }
+            return respond(i, block_form(picked))
+        },
+        "g:unblock" => {
+            unblock(picked)?
+            return show(i, people_page("I listen to <@$picked> again.", now)?)
+        },
+        "g:guard" => {
+            note = tried("guard_percent", picked)?
+            return show(i, people_page(note, now)?)
+        },
+        other if is_form && other.starts_with("g:block:") => {
+            let user = data.custom_id.replace("g:block:", "")
+            let minutes = std.num.clamp(std.num.parse_u64(field(data, "minutes")) ?? 60, 1, 5_256_000)
+            if is_id(user) { block(user, now + minutes * MINUTE_MS, "by an admin")? }
+            return show(i, people_page("", now)?)
+        },
+        _ => {},
+    }
+    front(i, note, now)?
+}
+
+priv fn listed_servers(i: Interaction, note: str) needs { Store, World } fails { Broken } {
+    let ids = [r.text(0) for r in Store.rows("SELECT id FROM servers ORDER BY at LIMIT 25", [])?]
+    let names: Map<str, str> = Map.new()
+    for reply in World.send([discord("GET", "guilds/$id") for id in ids]) {
+        let s = reply.read<Server>() catch { Trouble { .. } => continue }
+        names.insert(s.id.clone(), s.name.clone())
+    }
+    show(i, servers_page(names, note)?)
+}
+
+priv fn allow(id: str, by: str, now: u64) needs { Store } fails { Broken } {
+    if is_id(id) { run("INSERT INTO servers (id, by, at, scripts) VALUES (?, ?, ?, 1) ON CONFLICT (id) DO NOTHING", [text(id), text(by), int(now)])? }
+}
+
+priv fn disallow(id: str) needs { Store } fails { Broken } { run("DELETE FROM servers WHERE id = ?", [text(id)])? }
+
+priv fn switch_feature(id: str, asked: str) needs { Store } fails { Broken } {
+    let column = if asked.starts_with("g:moderation") { "moderation" } else { "scripts" }
+    run("UPDATE servers SET $column = ? WHERE id = ?", [int(if asked.ends_with(":on") { 1 } else { 0 }), text(id)])?
+}
+
+priv fn link(server: str, others: Vec<str>, by: str, now: u64) needs { Store } fails { Broken } {
+    run("DELETE FROM links WHERE server = ?", [text(server)])?
+    for other in others { if is_id(other) && other != server { run("INSERT INTO links (server, other, by, at) VALUES (?, ?, ?, ?)", [text(server), text(other), text(by), int(now)])? } }
+    run("DELETE FROM reaches WHERE server = ? AND other NOT IN (SELECT other FROM links WHERE server = ?)", [text(server), text(server)])?
+}
+
+priv fn set_admins(ids: Vec<str>, by: str, now: u64) needs { Store } fails { Broken } {
+    run("DELETE FROM admins WHERE by <> 'discord' AND id NOT IN (SELECT value FROM json_each(?))", [text(std.json.encode(ids))])?
+    for id in ids { if is_id(id) { run("INSERT INTO admins (id, by, at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING", [text(id), text(by), int(now)])? } }
+}

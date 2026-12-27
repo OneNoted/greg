@@ -1,0 +1,29 @@
+name = "greg-gate"
+main = "index.js"
+compatibility_date = "2026-10-11"
+workers_dev = false
+preview_urls = false
+no_bundle = true
+
+[[rules]]
+type = "ESModule"
+globs = ["*.js"]
+
+[triggers]
+crons = ["* * * * *"]
+
+[[durable_objects.bindings]]
+name = "GATE"
+class_name = "Gate"
+
+[[durable_objects.bindings]]
+name = "GREG"
+class_name = "Greg"
+script_name = "greg"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Gate"]
+
+[observability]
+enabled = true

@@ -1,0 +1,282 @@
+import { DurableObject } from 'cloudflare:workers'
+import module from './greg.wasm'
+import { alias } from './alias.js'
+import { build } from './builds.js'
+import { draw } from './charts.js'
+import { Sandboxes } from './sandbox.js'
+
+const DAY = 86_400_000
+const FRESH = 300_000
+const FRESH_PEOPLE = 45_000
+const PEOPLE = /\/members\/|\/member-counts$/
+const MOST_FAILS = 3
+const LONGEST_WAIT = 60
+const AGENT = 'DiscordBot (greg, 1.0)'
+const CHANGES = /^(GUILD_(CREATE|UPDATE|DELETE|ROLE_)|CHANNEL_(CREATE|UPDATE|DELETE))/
+const STATS = { wynncraft: 'https://api.wynncraft.com/v3/', sequoia: 'https://api.seqwawa.com/', map: 'https://map.seqwawa.com/', wiki: 'https://wynncraft.wiki.gg/' }
+const ODYSSEY = 'https://odyssey.notes.supply/api/v1/'
+const PICTURE_OF_MAP = 'https://map.seqwawa.com/api/live/map.png?width=1600&quality=compact'
+const MAP_FRESH = 300_000
+const STATS_FRESH = 120_000
+const MOST_STATS = 40
+const MOST_NICKS = 2_000
+const MOST_PLACES = 25
+const MISSED = 180_000
+const EPOCH = 1_420_070_400_000
+const PREVIEW = 1_200
+const UPS = 3
+const MEMBER = /^guilds\/(\d+)\/members\/(\d+)$/
+
+const isFor = ({ author, content, referenced_message }, me) => !author.bot && (content.includes(me) || referenced_message?.author?.id === me)
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+export class Greg extends DurableObject {
+  #seen = new Map()
+  #nicks = new Map()
+  #places
+  #painted
+  #fails = new Map()
+  #ups = 0
+
+  constructor(ctx, env) {
+    super(ctx, env)
+    this.#places = new Map(ctx.storage.kv.get('places'))
+    this.blood = new Sandboxes(module, {
+      rows: (statement, values) => [...ctx.storage.sql.exec(statement, ...values).raw()],
+      send: calls => Promise.all(calls.map(call => this.#send(call).catch(error => {
+        console.error('No answer from', call.to, error?.name)
+        return { status: 599, body: '' }
+      })))
+    })
+    ctx.blockConcurrencyWhile(() => this.blood.call('greg_prepare', ['openai', 'anthropic'].filter(name => env[name.toUpperCase() + '_API_KEY'])))
+  }
+
+  async wake() {
+    this.#announce()
+    const { kv } = this.ctx.storage
+    if (Date.now() - (kv.get('swept') ?? 0) < DAY / 24) return
+    kv.put('swept', Date.now())
+    await this.blood.call('greg_tidy').catch(error => this.#report('tidy', error))
+  }
+
+  async alarm() {}
+
+  async check(message) {
+    const { sql } = this.ctx.storage
+    const state = () => [...sql.exec('SELECT state FROM asks WHERE message = ?', message).raw()][0]?.[0]
+    if (state() === 'checking') return 'busy'
+    if (state() !== 'running') return 'done'
+    if (await this.env.ASK.getByName(message).nudge()) return 'busy'
+    if (state() !== 'running') return 'done'
+    sql.exec('DELETE FROM asks WHERE message = ?', message)
+    return 'lost'
+  }
+
+  act(asked) { return this.blood.call('greg_act', asked) }
+
+  show(working) { return this.blood.call('greg_show', working) }
+
+  finish(ended) { return this.blood.call('greg_finish', ended) }
+
+  #announce() {
+    if (this.#ups++ >= UPS) return
+    const { sql } = this.ctx.storage
+    const kept = Object.fromEntries(sql.exec("SELECT key, value FROM kept WHERE key IN ('settings', 'fresh')").raw())
+    const { model, persona, day_cents, month_cents, user_day_cents, web, context } = JSON.parse(kept.settings ?? '{}')
+    const [[servers, links, admins, pages, names]] = sql.exec('SELECT (SELECT count(*) FROM servers), (SELECT count(*) FROM links), (SELECT count(*) FROM admins), (SELECT count(*) FROM contexts WHERE length(body) > 0), (SELECT count(*) FROM players)').raw()
+    console.log('UP', JSON.stringify({ version: this.env.VERSION?.id, model, voice: persona, day_cents, month_cents, user_day_cents, web, context, servers, links, admins, pages, names, flushed: kept.fresh && new Date(Number(BigInt(kept.fresh) >> 22n) + EPOCH) }))
+  }
+
+  #pass(server, channel) {
+    const isNew = !this.#places.has(channel)
+    this.#places.delete(channel)
+    this.#places.set(channel, server)
+    for (const old of [...this.#places.keys()].slice(0, -MOST_PLACES)) this.#places.delete(old)
+    if (isNew) this.ctx.storage.kv.put('places', [...this.#places])
+  }
+
+  async #catchUp(me) {
+    const since = BigInt(Date.now() - MISSED - EPOCH) << 22n
+    await Promise.all([...this.#places].map(async ([channel, server]) => {
+      const missed = await this.#discord('GET', `channels/${channel}/messages?after=${since}&limit=50`, '', '', [])
+      if (missed.status !== 200) return
+      for (const message of JSON.parse(missed.body).reverse()) {
+        if (!isFor(message, me)) continue
+        const member = await this.#discord('GET', `guilds/${server}/members/${message.author.id}`, '', '', [])
+        if (member.status === 200) await this.#message({ ...message, guild_id: server, member: JSON.parse(member.body) }, me).catch(() => {})
+      }
+    }))
+  }
+
+  #learn(server, user, nick) {
+    if (this.#nicks.size > MOST_NICKS) this.#nicks.clear()
+    if (nick === undefined) this.#nicks.delete(`${server}:${user}`)
+    else this.#nicks.set(`${server}:${user}`, nick)
+  }
+
+  #known(server) {
+    return [...this.#nicks].filter(([key]) => key.startsWith(server + ':')).map(([key, nick]) => ({ id: key.slice(server.length + 1), nick }))
+  }
+
+  #report(what, error) { console.error('Could not', what, String(error?.message ?? error).slice(0, 300)) }
+
+  async hear({ type, data, me }) {
+    if (CHANGES.test(type)) {
+      const id = type.startsWith('GUILD_') ? data.guild_id ?? data.id : data.guild_id
+      if (!this.#isHarmless(type, data, id)) this.ctx.storage.sql.exec('DELETE FROM work WHERE message IN (SELECT message FROM asks WHERE server = ?)', id)
+      for (const key of this.#seen.keys()) if (key.startsWith(`guilds/${id}`) || key.startsWith('channels/')) this.#seen.delete(key)
+    }
+    if (type === 'MESSAGE_CREATE' && !this.#mayAnswer(data)) return false
+    if (type === 'MESSAGE_CREATE' && data.guild_id && data.member) {
+      this.#pass(data.guild_id, data.channel_id)
+      this.#learn(data.guild_id, data.author.id, data.member.nick ?? '')
+      for (const { id, member } of data.mentions ?? []) if (member) this.#learn(data.guild_id, id, member.nick ?? '')
+    }
+    if (type === 'READY') this.#seen.clear()
+    if (type === 'MESSAGE_CREATE') {
+      await this.#message(data, me)
+      return this.ctx.storage.sql.exec('SELECT 1 FROM asks WHERE message = ?', data.id).raw().next().done === false
+    }
+    await (type === 'INTERACTION_CREATE' ? this.#interaction(data) : type === 'READY' ? Promise.all([this.blood.call('greg_ready'), this.#catchUp(me)]) : undefined)?.catch(error => this.#report(type, error))
+  }
+
+  #mayAnswer({ guild_id, author }) {
+    const [[isAllowed, isBlocked]] = this.ctx.storage.sql.exec('SELECT EXISTS (SELECT 1 FROM servers WHERE id = ?), EXISTS (SELECT 1 FROM blocked WHERE id = ? AND until > ?)', guild_id ?? '', author.id, Date.now()).raw()
+    return isAllowed && !isBlocked
+  }
+
+  #isHarmless(type, data, server) {
+    if (type !== 'CHANNEL_UPDATE') return type === 'CHANNEL_CREATE'
+    const before = JSON.parse(this.#seen.get(`guilds/${server}/channels`)?.reply.body || '[]').find(({ id }) => id === data.id)
+    const rights = ({ nsfw = false, permission_overwrites = [] }) => JSON.stringify([nsfw, permission_overwrites.map(({ id, allow, deny }) => [id, allow, deny].join(' ')).sort()])
+    return before && rights(before) === rights(data)
+  }
+
+  async #unfolded(message) {
+    if (message.embeds?.length || !/https?:\/\//.test(message.content)) return message
+    await pause(PREVIEW)
+    const { status, body } = await this.#discord('GET', `channels/${message.channel_id}/messages/${message.id}`, '', '', [])
+    return status === 200 ? { ...message, embeds: JSON.parse(body).embeds } : message
+  }
+
+  async #message(message, me) {
+    const start = await this.#unfolded(message).then(whole => this.blood.call('greg_hear', { me, message: whole, nicks: this.#known(message.guild_id ?? '') })).catch(error => {
+      this.#report('hear a message', error)
+      this.ctx.storage.sql.exec("DELETE FROM asks WHERE message = ? AND state = 'checking'", message.id)
+      const fails = (this.#fails.get(message.id) ?? 0) + 1
+      if (this.#fails.size > MOST_PLACES) this.#fails.clear()
+      this.#fails.set(message.id, fails)
+      if (fails < MOST_FAILS) throw error
+    })
+    if (!start) return
+    try {
+      await this.env.ASK.getByName(start.message).begin(start)
+    } catch (error) {
+      this.#report('start', error)
+      await this.finish({ message: start.message, why: 'I could not start' })
+    }
+  }
+
+  async #interaction(interaction) {
+    const signal = await this.blood.call('greg_interaction', interaction)
+    if (signal) await this.env.ASK.getByName(signal.message).signal(signal)
+  }
+
+  async #send({ to, method, path, body, why, files, kept }) {
+    if (to === 'guard') return this.#judge(path, body)
+    if (STATS[to]) return this.#stats(STATS[to] + path)
+    if (to === 'odyssey') return this.#odyssey(path)
+    if (to === 'builds') return { status: 200, body: await build(JSON.parse(body)) }
+    if (to === 'openai') return this.#ask('https://api.openai.com/v1/' + path, { Authorization: 'Bearer ' + this.env.OPENAI_API_KEY }, body)
+    if (to === 'anthropic') {
+      const asked = JSON.parse(body)
+      asked.metadata.user_id = await alias(this.env.DISCORD_TOKEN, asked.metadata.user_id)
+      return this.#ask('https://api.anthropic.com/v1/' + path, { 'x-api-key': this.env.ANTHROPIC_API_KEY, 'anthropic-version': '2026-10-21' }, JSON.stringify(asked))
+    }
+    const known = kept && this.#seen.get(path)
+    if (known && Date.now() - known.at < (PEOPLE.test(path) ? FRESH_PEOPLE : FRESH)) return known.reply
+    const [, server, user] = method === 'GET' && MEMBER.exec(path) || []
+    const reply = await this.#discord(method, path, body, why, files)
+    if (kept && (reply.status === 200 || reply.status === 404 && user)) this.#seen.set(path, { at: Date.now(), reply })
+    if (user && [200, 404].includes(reply.status)) this.#learn(server, user, reply.status === 200 ? JSON.parse(reply.body).nick ?? '' : undefined)
+    return reply
+  }
+
+  async #stats(url) {
+    const known = this.#seen.get(url)
+    if (known && Date.now() - known.at < STATS_FRESH) return known.reply
+    const ask = () => fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; stats-bot)', Accept: 'application/json' }, signal: AbortSignal.timeout(12_000) })
+    let response = await ask()
+    if (response.status === 429) {
+      await pause(Math.min(Number(response.headers.get('ratelimit-reset') ?? response.headers.get('retry-after')) || 10, LONGEST_WAIT) * 1_000 + 500)
+      response = await ask()
+    }
+    const reply = { status: response.status, body: await response.text() }
+    if (response.status === 200) {
+      const old = [...this.#seen.keys()].filter(key => key.startsWith('https://'))
+      for (const key of old.slice(0, Math.max(0, old.length - MOST_STATS))) this.#seen.delete(key)
+      this.#seen.set(url, { at: Date.now(), reply })
+    }
+    return reply
+  }
+
+  async #odyssey(path) {
+    if (!this.env.ODYSSEY_TOKEN) return { status: 503, body: '' }
+    const response = await fetch(ODYSSEY + path, { headers: { Authorization: 'Bearer ' + this.env.ODYSSEY_TOKEN }, signal: AbortSignal.timeout(12_000) })
+    return { status: response.status, body: await response.text() }
+  }
+
+  async #map() {
+    if (!this.#painted || Date.now() - this.#painted.at > MAP_FRESH) {
+      const response = await fetch(PICTURE_OF_MAP, { signal: AbortSignal.timeout(15_000) })
+      if (!response.ok) throw Error('the map answered ' + response.status)
+      this.#painted = { at: Date.now(), bytes: await response.arrayBuffer() }
+    }
+    return new Blob([this.#painted.bytes], { type: 'image/png' })
+  }
+
+  async #file({ name, body }) {
+    if (name === 'map.live') return this.#map().then(picture => [picture, 'map.png'], () => [new Blob(['The map did not answer.'], { type: 'text/plain' }), 'map.txt'])
+    if (!name.endsWith('.chart')) return [new Blob([body], { type: 'text/plain' }), name]
+    return [new Blob([draw(body)], { type: 'image/png' }), name.replace('.chart', '.png')]
+  }
+
+  async #ask(url, headers, body) {
+    const response = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(240_000) })
+    return { status: response.status, body: await response.text() }
+  }
+
+  async #judge(model, body) {
+    for (let tries = 0; ; tries++) {
+      try {
+        const answer = await Promise.race([this.env.AI.run(model, JSON.parse(body)), pause(4_000).then(() => { throw Error('late') })])
+        return { status: 200, body: JSON.stringify({ ...answer, tries: tries + 1 }) }
+      } catch (error) {
+        if (tries) {
+          this.#report('judge', error)
+          return { status: 599, body: '' }
+        }
+      }
+    }
+  }
+
+  async #discord(method, path, body, why, files) {
+    for (let tries = 0; ; tries++) {
+      const headers = { Authorization: 'Bot ' + this.env.DISCORD_TOKEN, 'User-Agent': AGENT }
+      if (why) headers['X-Audit-Log-Reason'] = encodeURIComponent(why).slice(0, 512)
+      let sent = body || undefined
+      if (files.length) {
+        sent = new FormData()
+        sent.append('payload_json', body)
+        const ready = await Promise.all(files.map(file => this.#file(file)))
+        ready.forEach((file, at) => sent.append(`files[${at}]`, ...file))
+      } else if (body) headers['Content-Type'] = 'application/json'
+      const response = await fetch('https://discord.com/api/v10/' + path, { method, headers, body: sent, signal: AbortSignal.timeout(15_000) })
+      const mayRepeat = response.status === 429 || response.status >= 500 && (method === 'GET' || body.includes('"enforce_nonce":true'))
+      if (!mayRepeat || tries === 2) return { status: response.status, body: await response.text() }
+      const { retry_after: wait = 1 } = await response.json().catch(() => ({}))
+      if (wait > 5) return { status: 429, body: '' }
+      await pause(wait * 1_000)
+    }
+  }
+}

@@ -1,0 +1,130 @@
+namespace edge
+
+pub shareable extern service Js {
+    fn now() -> f64 = "js_now";
+    fn rows(statement: [u8], values: [u8]) -> i32 = "js_rows";
+    fn send(calls: [u8]) -> i32 = "js_send";
+    fn take(mut out: [u8]) = "js_take";
+    fn answer(said: [u8]) = "js_answer";
+    fn broke(why: [u8]) = "js_broke";
+}
+
+priv fn now() -> u64 needs { Js } { Js.now().to_u64() }
+
+priv fn taken(size: i32) -> str needs { Js } {
+    let buffer: Vec<u8> = Vec.filled(size.to_u64(), 0)
+    Js.take(mut buffer)
+    std.text.from_utf8_lossy(buffer)
+}
+
+priv layer Rows: greg.Store needs { Js } {
+    fn rows(statement: str, values: [greg.Cell]) -> Vec<greg.Row> fails { greg.Broken } {
+        let given: Vec<greg.Cell> = [v.clone() for v in values]
+        let size = Js.rows(statement, std.json.encode(given))
+        if size < 0 { fail greg.Broken { why: taken(-size) } }
+        let found = std.json.decode<Vec<Vec<greg.Cell>>>(taken(size)) catch { bad => fail greg.Broken { why: "a row can't be read, ${bad.expected}" } }
+        let rows: Vec<greg.Row> = []
+        for cells in move found { rows.push(greg.Row { cells }) }
+        rows
+    }
+}
+
+priv layer Outside: greg.World needs { Js } {
+    fn send(calls: Vec<greg.Call>) -> Vec<greg.Reply> {
+        if calls.is_empty() { return [] }
+        std.json.decode<Vec<greg.Reply>>(taken(Js.send(std.json.encode(calls)))) catch { std.json.Bad { .. } => [] }
+    }
+}
+
+priv bundle Edge = { Rows, Outside }
+
+@derive(std.Json)
+priv struct Heard { me: str, message: greg.Message, nicks: Vec<greg.Nick> = [] }
+
+@derive(std.Json)
+priv struct Act { message: str, call: str, task: u64, name: str, arguments: str }
+
+@derive(std.Json)
+priv struct Owner { id: str }
+
+@derive(std.Json)
+priv struct Team { owner_user_id: str }
+
+@derive(std.Json)
+priv struct App { owner: Option<Owner> = .None, team: Option<Team> = .None }
+
+priv struct Unread { why: str }
+
+priv fn read<T: std.Json>(input: [u8]) -> T fails { Unread } { std.json.decode_bytes<T>(input) catch { bad => fail Unread { why: "${bad.expected} was expected at ${bad.at}, ${bad.field ?? "no field"}" } } }
+
+@export("greg_prepare")
+pub fn on_prepare(input: [u8]) needs { Js } { 
+    provide { Edge } {
+        try {
+            greg.prepare()?
+            greg.keep_providers(read<Vec<str>>(input)?)?
+        } catch { Unread { why } => Js.broke(why), greg.Broken { why } => Js.broke(why) }
+    }
+}
+
+@export("greg_ready")
+pub fn on_ready(input: [u8]) needs { Js } {
+    provide { Edge } {
+        let app = greg.one(greg.discord("GET", "applications/@me")).read<App>() catch { greg.Trouble { why } => return Js.broke(why) }
+        try {
+            if app.team is .Some(team) { greg.add_owner(team.owner_user_id, now())? } else if app.owner is .Some(owner) { greg.add_owner(owner.id, now())? }
+            greg.learn_names()?
+            greg.learn_season(now())?
+        } catch { greg.Broken { why } => Js.broke(why) }
+    }
+}
+
+@export("greg_hear")
+pub fn on_hear(input: [u8]) needs { Js } {
+    provide { Edge } {
+        try {
+            let heard = read<Heard>(input)?
+            if greg.hear(heard.message, heard.me, heard.nicks, now())? is .Some(start) { Js.answer(std.json.encode(start)) }
+        } catch { Unread { why } => Js.broke(why), greg.Broken { why } => Js.broke(why) }
+    }
+}
+
+@export("greg_interaction")
+pub fn on_interaction(input: [u8]) needs { Js } {
+    provide { Edge } {
+        try { if greg.interacted(read<greg.Interaction>(input)?, now())? is .Some(signal) { Js.answer(std.json.encode(signal)) } } catch { Unread { why } => Js.broke(why), greg.Broken { why } => Js.broke(why) }
+    }
+}
+
+@export("greg_act")
+pub fn on_act(input: [u8]) needs { Js } {
+    provide { Edge } {
+        try {
+            let a = read<Act>(input)?
+            Js.answer(std.json.encode(greg.act(a.message, a.call, a.task, a.name, a.arguments, now())?))
+        } catch { Unread { why } => Js.broke(why), greg.Broken { why } => Js.broke(why) }
+    }
+}
+
+@export("greg_show")
+pub fn on_show(input: [u8]) needs { Js } {
+    provide { Edge } { try { greg.show_work(read<greg.Working>(input)?)? } catch { Unread { why } => Js.broke(why), greg.Broken { why } => Js.broke(why) } }
+}
+
+@export("greg_finish")
+pub fn on_finish(input: [u8]) needs { Js } {
+    provide { Edge } { try { greg.finish(read<greg.Ended>(input)?, now())? } catch { Unread { why } => Js.broke(why), greg.Broken { why } => Js.broke(why) } }
+}
+
+@export("greg_tidy")
+pub fn on_tidy(input: [u8]) needs { Js } {
+    provide { Edge } {
+        try {
+            greg.tidy(greg.settings()?, now())?
+            greg.learn_names()?
+            greg.learn_season(now())?
+            greg.refresh_contexts(now())?
+            greg.find_machines()?
+        } catch { greg.Broken { why } => Js.broke(why) }
+    }
+}

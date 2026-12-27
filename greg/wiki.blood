@@ -1,0 +1,63 @@
+namespace greg
+
+@derive(std.Json)
+priv struct Hit { title: str = "" }
+
+@derive(std.Json)
+priv struct Hits { search: Vec<Hit> = [] }
+
+@derive(std.Json)
+priv struct Searched { query: Option<Hits> = .None }
+
+@derive(std.Json)
+priv struct WikiPage { title: str = "", wikitext: str = "" }
+
+@derive(std.Json)
+priv struct Parsed { parse: Option<WikiPage> = .None }
+
+priv const LONGEST_WIKI: u64 = 28_000
+priv const LONGEST_START: u64 = 8_000
+
+priv fn untagged(said: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < said.len() {
+        let open = said.skip_bytes(at, { c => c != '<' })
+        out.push("${said[at..open]}")
+        if open == said.len() { break }
+        let shut = said.skip_bytes(open, { c => c != '>' })
+        if shut == said.len() { out.push("${said[open + 1..]}") }
+        at = std.num.min(shut + 1, said.len())
+    }
+    for (from, to) in [("'''", ""), ("''", ""), ("[[", ""), ("]]", ""), ("{{", "("), ("}}", ")"), ("&nbsp;", " "), ("\n\n\n", "\n"), ("\n\n", "\n")] { out = out.replace("$from", "$to") }
+    out
+}
+
+priv fn best_parts(said: str, query: str) -> str {
+    if said.len() <= LONGEST_WIKI { return said.clone() }
+    let out = "${said[..said.floor_char_boundary(LONGEST_START)]}…"
+    let words = ["$w" for w in query.lower().split(" ") if w.len() > 3]
+    let titles: Vec<str> = []
+    for part in said.split("\n==") {
+        let head = "$part"
+        let title = if (try head.split_once("\n")) is .Ok(cut) { cut.before.replace("=", "").trim() } else { "" }
+        if title != "" { titles.push(title) }
+        let low = head.lower()
+        if words.any({ w => low.contains(w) }) && out.len() + head.len() < LONGEST_WIKI { out.push("\n== $head") }
+    }
+    "$out\n(Shortened. Its sections: ${clipped(std.text.join(titles, ", "), 600)})"
+}
+
+priv fn page(title: str) -> Call { Call { to: "wiki", path: "api.php?action=parse&prop=wikitext&redirects=1&format=json&formatversion=2&page=${escaped(title)}" } }
+
+pub fn wiki(given: Input) -> str needs { World } fails { Trouble } {
+    let query = said_of(given.query, "query", 120)?
+    let replies = World.send([Call { to: "wiki", path: "api.php?action=query&list=search&srlimit=7&format=json&formatversion=2&srsearch=${escaped(query)}" }, page(query)])
+    if replies.len() < 2 || !replies[0].is_fine() { fail Trouble { why: "The wiki does not answer just now" } }
+    let names = [h.title.clone() for h in (replies[0].read<Searched>()?.query ?? Hits {}).search]
+    let found = (replies[1].read<Parsed>() catch { Trouble { .. } => Parsed {} }).parse
+    if found is .None && !names.is_empty() { found = (one(page(names[0])).read<Parsed>() catch { Trouble { .. } => Parsed {} }).parse }
+    let shown = found ?? fail Trouble { why: "The wiki has nothing about that" }
+    let others = names.filter({ n => n != shown.title })
+    quiet("${shown.title}, https://wynncraft.wiki.gg/wiki/${shown.title.replace(" ", "_")}\n${best_parts(untagged(shown.wikitext), query)}${if others.is_empty() { "" } else { "\nOther pages: ${std.text.join(others, ", ")}" }}")
+}

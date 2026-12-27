@@ -1,0 +1,144 @@
+namespace greg
+
+pub const DAY_MS: u64 = 86_400_000
+pub const MINUTE_MS: u64 = 60_000
+pub const CENT: u64 = 10_000_000
+
+@derive(Eq, Show, std.Json)
+pub struct Settings {
+    pub paused: bool = false
+    pub model: str = "anthropic/claude-haiku-5-5"
+    pub persona: str = "greg"
+    pub guard: str = "clef"
+    pub guard_percent: u64 = 80
+    pub thinking: str = "medium"
+    pub user_minute: u64 = 15
+    pub user_day: u64 = 500
+    pub server_day: u64 = 5_000
+    pub user_day_cents: u64 = 100
+    pub day_cents: u64 = 500
+    pub month_cents: u64 = 5_000
+    pub web: u64 = 12
+    pub turns: u64 = 25
+    pub context: u64 = 100
+    pub keep_days: u64 = 30
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Model {
+    pub name: str
+    pub input: u64
+    pub cached: u64
+    pub output: u64
+    pub dear_above: u64 = 0
+    pub levels: Vec<str> = ["low", "medium", "high"]
+}
+
+pub struct Unknown { pub why: str }
+
+// https://developers.openai.com/api/docs/pricing
+// https://platform.claude.com/docs/en/about-claude/pricing
+pub fn models() -> Vec<Model> {
+    [
+        Model { name: "openai/gpt-6-luna", input: 100, cached: 10, output: 500, levels: ["off", "low", "medium", "high"] },
+        Model { name: "openai/gpt-6.1-terra", input: 1_000, cached: 50, output: 5_000, levels: ["off", "low", "medium", "high"] },
+        Model { name: "openai/gpt-6.2-sol", input: 2_000, cached: 100, output: 10_000 },
+        Model { name: "anthropic/claude-haiku-5-5", input: 100, cached: 10, output: 500, dear_above: 100_000, levels: ["off", "low", "medium", "high"] },
+        Model { name: "anthropic/claude-sonnet-5-6", input: 2_000, cached: 100, output: 10_000 },
+        Model { name: "anthropic/claude-opus-5-6", input: 4_000, cached: 200, output: 20_000 },
+    ]
+}
+
+pub fn model_named(name: str) -> Model fails { Unknown } {
+    for m in models() { if m.name == name { return m.clone() } }
+    fail Unknown { why: "I don't know the model `$name`. I know ${std.text.join(["`${m.name}`" for m in models()], ", ")}." }
+}
+
+pub fn Model.is_quiet(m: Model) -> bool { m.levels.contains("off") }
+
+pub fn keep_providers(names: Vec<str>) needs { Store } fails { Broken } {
+    run("INSERT INTO kept (key, value) VALUES ('providers', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [text(std.json.encode(names))])?
+}
+
+pub fn providers() -> Vec<str> needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT value FROM kept WHERE key = 'providers'", [])?
+    if rows.is_empty() { [] } else { std.json.decode<Vec<str>>(rows[0].text(0)) catch { std.json.Bad { .. } => [] } }
+}
+
+priv fn usable(name: str) -> str needs { Store } fails { Broken, Unknown } {
+    let model = model_named(name)?
+    if !providers()?.contains(model.provider()) { fail Unknown { why: "I have no key for ${model.provider()} yet." } }
+    model.name.clone()
+}
+
+pub fn Model.provider(m: Model) -> str { (m.name.split_once("/") ?? return "").before }
+
+pub fn settings() -> Settings needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT value FROM kept WHERE key = 'settings'", [])?
+    if rows.is_empty() { return Settings {} }
+    let s = std.json.decode<Settings>(rows[0].text(0)) catch { bad => fail Broken { why: "the settings are damaged, ${bad.expected}" } }
+    if s.persona == "truth" { s.persona = "greg" }
+    s
+}
+
+priv fn keep(s: Settings) needs { Store } fails { Broken } {
+    run("INSERT INTO kept (key, value) VALUES ('settings', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [text(std.json.encode(s))])?
+}
+
+priv fn between(value: str, least: u64, most: u64) -> u64 fails { Unknown } {
+    let n = std.num.parse_u64(value.trim()) ?? fail Unknown { why: "`$value` is not a whole number." }
+    if n < least || n > most { fail Unknown { why: "Pick a number from $least to $most." } }
+    n
+}
+
+pub fn change(name: str, value: str) -> Settings needs { Store } fails { Broken, Unknown } {
+    let s = settings()?
+    match name {
+        "model" => s.model = usable(value.trim())?,
+        "persona" => {
+            if value.trim().is_empty() || value.len() > 300 { fail Unknown { why: "Describe the voice in up to 300 characters." } }
+            s.persona = value.trim()
+        },
+        "guard" => s.guard = if value.trim() is "clef" | "clef-flash" { value.trim() } else { fail Unknown { why: "The guard is `clef-flash` or `clef`." } },
+        "thinking" => s.thinking = if value is "low" | "medium" | "high" { value.clone() } else { fail Unknown { why: "Thinking is low, medium or high" } },
+        "guard_percent" => s.guard_percent = between(value, 30, 99)?,
+        "user_minute" => s.user_minute = between(value, 1, 600)?,
+        "user_day" => s.user_day = between(value, 1, 5_000)?,
+        "server_day" => s.server_day = between(value, 1, 50_000)?,
+        "user_day_cents" => s.user_day_cents = between(value, 1, 10_000)?,
+        "day_cents" => s.day_cents = between(value, 1, 10_000)?,
+        "month_cents" => s.month_cents = between(value, 1, 100_000)?,
+        "web" => s.web = between(value, 0, 30)?,
+        "turns" => s.turns = between(value, 1, 50)?,
+        "context" => s.context = between(value, 12, 100)?,
+        "keep_days" => s.keep_days = between(value, 1, 60)?,
+        _ => fail Unknown { why: "There is no setting `$name`." },
+    }
+    keep(s)?
+    s
+}
+
+pub fn pause(paused: bool) needs { Store } fails { Broken } { keep(Settings { paused, ..settings()? })? }
+
+pub fn is_admin(user: str) -> bool needs { Store } fails { Broken } { number("SELECT count(*) FROM admins WHERE id = ?", [text(user)])? > 0 }
+
+pub fn start_fresh(channel: str, at: str) needs { Store } fails { Broken } {
+    run("INSERT INTO kept (key, value) VALUES ('fresh:' || ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [text(channel), text(at)])?
+}
+
+pub fn fresh_since(key: str) -> u64 needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT value FROM kept WHERE key = ?", [text(key)])?
+    if rows.is_empty() { 0 } else { std.num.parse_u64(rows[0].text(0)) ?? 0 }
+}
+
+pub fn add_owner(user: str, now: u64) needs { Store } fails { Broken } {
+    run("INSERT INTO admins (id, by, at) VALUES (?, 'discord', ?) ON CONFLICT (id) DO UPDATE SET by = 'discord'", [text(user), int(now)])?
+}
+
+@derive(Copy, Eq, Show)
+pub struct Allowed { pub moderation: bool, pub scripts: bool }
+
+pub fn allowed_in(server: str) -> Option<Allowed> needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT moderation, scripts FROM servers WHERE id = ?", [text(server)])?
+    if rows.is_empty() { .None } else { .Some(Allowed { moderation: rows[0].int(0) == 1, scripts: rows[0].int(1) == 1 }) }
+}

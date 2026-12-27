@@ -1,0 +1,52 @@
+namespace greg
+
+@derive(std.Json)
+pub struct Picture { pub from: str, pub still: str = "", pub moving: str = "" }
+
+priv const MOST_PICTURES: u64 = 4
+priv const MOST_FROM_CHAT: u64 = 2
+priv const STILL_FRESH: u64 = 6
+priv const LOTTIE: u64 = 3
+priv const GIF: u64 = 4
+
+priv fn address(p: Option<Preview>, kind: str) -> str { if p is .Some(shown) && (shown.content_type ?? "").starts_with(kind) { shown.url.clone() } else { "" } }
+
+priv fn first_of(a: str, b: str) -> str { if a == "" { b.clone() } else { a.clone() } }
+
+priv fn seen_in(attachments: Vec<Attachment>, embeds: Vec<Embed>, stickers: Vec<Sticker>, from: str) -> Vec<Picture> {
+    let out: Vec<Picture> = []
+    for a in attachments {
+        let kind = a.content_type ?? ""
+        if kind == "image/gif" { out.push(Picture { from: "a GIF in $from", still: a.url.clone(), moving: a.url.clone() }) } else if kind.starts_with("image/") { out.push(Picture { from: from.clone(), still: a.url.clone() }) } else if kind.starts_with("video/") { out.push(Picture { from: "a video in $from", moving: a.url.clone() }) }
+    }
+    for e in embeds {
+        let still = first_of(address(e.image, ""), address(e.thumbnail, ""))
+        let moving = first_of(address(e.video, "video/"), first_of(address(e.image, "image/gif"), address(e.thumbnail, "image/gif")))
+        if still == "" && moving == "" { continue }
+        let what = if e.kind == "video" { "a video in " } else if moving != "" { "a GIF in " } else { "" }
+        out.push(Picture { from: "$what$from", still, moving })
+    }
+    for s in stickers { if s.format_type != LOTTIE && is_id(s.id) { out.push(Picture { from: "the sticker ${s.name} in $from", still: "https://cdn.discordapp.com/stickers/${s.id}.webp", moving: if s.format_type == GIF { "https://cdn.discordapp.com/stickers/${s.id}.gif" } else { "" } }) } }
+    out
+}
+
+priv fn seen_by(q: Quoted, from: str) -> Vec<Picture> {
+    let out = seen_in(q.attachments, q.embeds, q.sticker_items, from)
+    for s in q.message_snapshots { for p in seen_in(s.message.attachments, s.message.embeds, s.message.sticker_items, "what was forwarded in $from") { out.push(p.clone()) } }
+    out
+}
+
+pub fn pictures(m: Message, about: Option<Quoted>, recent: Vec<Quoted>, me: str) -> Vec<Picture> {
+    let out = seen_in(m.attachments, m.embeds, m.sticker_items, "the request itself")
+    if m.referenced_message is .Some(q) { for p in seen_by(q, "the message they reply to, by ${q.author.shown()}") { out.push(p.clone()) } }
+    if out.is_empty() {
+        for at in 0..std.num.min(recent.len(), STILL_FRESH) {
+            let q: view Quoted = recent[at]
+            if q.author.id == me { continue }
+            for p in seen_by(q, "a message just before this one, by ${q.author.shown()}") { if out.len() < MOST_FROM_CHAT { out.push(p.clone()) } }
+        }
+    }
+    if about is .Some(post) { for p in seen_by(post, "the post this thread is about") { out.push(p.clone()) } }
+    out.truncate(MOST_PICTURES)
+    out
+}

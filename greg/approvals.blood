@@ -1,0 +1,164 @@
+namespace greg
+
+@derive(std.Json)
+pub struct Mentions { pub parse: Vec<str> = [], @std.Json(omit_empty) pub users: Vec<str> = [], pub replied_user: bool = false }
+
+@derive(std.Json)
+priv struct Reference { message_id: str, fail_if_not_exists: bool = false }
+
+@derive(std.Json)
+pub struct Post {
+    pub content: str
+    pub allowed_mentions: Mentions = Mentions {}
+    @std.Json(omit_empty) pub message_reference: Option<Reference> = .None
+    @std.Json(omit_empty) pub nonce: Option<str> = .None
+    @std.Json(omit_empty) pub enforce_nonce: Option<bool> = .None
+    @std.Json(omit_empty) pub flags: Option<u64> = .None
+}
+
+pub fn answer_to(message: str, content: str, nonce: str) -> Post {
+    Post { content: content.clone(), message_reference: .Some(Reference { message_id: message.clone() }), nonce: .Some(nonce.clone()), enforce_nonce: .Some(true) }
+}
+
+@derive(std.Json)
+priv struct Posted { id: str }
+
+@derive(std.Json)
+pub struct Approval { pub n: u64, pub message: str, pub task: u64, pub tool: str, pub arguments: str, pub state: str, pub until: u64, pub card: str }
+
+priv fn approval(filter: str, values: [Cell]) -> Option<Approval> needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT n, message, task, tool, arguments, state, until, card FROM approvals WHERE $filter", values)?
+    if rows.is_empty() { return .None }
+    let r = rows[0].clone()
+    .Some(Approval { n: r.count(0), message: r.text(1), task: r.count(2), tool: r.text(3), arguments: r.text(4), state: r.text(5), until: r.count(6), card: r.text(7) })
+}
+
+priv const MOST_DELETED: u64 = 20
+
+priv fn target(j: Job, given: Input) -> Person needs { World } fails { Trouble } {
+    let id = id_of(given.user, "user")?
+    if id == j.me { fail Trouble { why: "I won't do that to myself" } }
+    let reply = one(discord("GET", "guilds/${j.asked.server}/members/$id"))
+    if reply.status == 404 { fail Trouble { why: "That person is not in this server" } }
+    Person { id, roles: reply.read<Member>()?.roles.clone() }
+}
+
+priv fn plan(j: Job, p: Place, tool: str, given: Input, now: u64) -> (str, Vec<Call>) needs { World } fails { Trouble } {
+    let base = "guilds/${j.asked.server}"
+    let why = "Asked by ${j.asked.name} (${j.asked.user}): ${clipped(given.reason ?? "", 200)}"
+    match tool {
+        "post_message" => {
+            let id = id_of(given.channel, "channel")?
+            let into = p.server.channel(id) ?? fail Trouble { why: "I can't see that channel" }
+            if !into.holds_text() || p.server.powers_in(into, j.who()) & SEND == 0 { fail Trouble { why: "The asker can't write in that channel" } }
+            let said = said_of(given.text, "message", 1_800)?
+            return ("post this in <#$id>:\n>>> $said", [discord("POST", "channels/$id/messages", std.json.encode(Post { content: "$said\n-# Sent for ${j.asked.name}" }), why)])
+        },
+        "delete_messages" => {
+            if given.messages.is_empty() || given.messages.len() > MOST_DELETED { fail Trouble { why: "Give 1 to $MOST_DELETED message ids at once" } }
+            let ids: Vec<str> = []
+            for id in given.messages { ids.push(id_of(.Some(id.clone()), "message")?) }
+            let calls: Vec<Call> = if ids.len() == 1 { [discord("DELETE", "channels/${j.at}/messages/${ids[0]}", "", why)] } else { [discord("POST", "channels/${j.at}/messages/bulk-delete", "{\"messages\":${std.json.encode(ids)}}", why)] }
+            if !p.server.reads(p.here, j.who()) { fail Trouble { why: "The asker can't read back in this channel" } }
+            let near = one(discord("GET", "channels/${j.at}/messages?limit=100")).read<Vec<Quoted>>() catch { Trouble { .. } => [] }
+            let lines = [if near.find_index({ m => m.id == id }) is .Some(at) { "${quiet(near[at].author.shown())}: ${quiet(clipped(near[at].content.replace("\n", " "), 45))}" } else { "older: https://discord.com/channels/${j.asked.server}/${j.at}/$id" } for id in ids]
+            return ("delete ${ids.len()} message${if ids.len() == 1 { "" } else { "s" }} in this channel:\n>>> ${std.text.join(lines, "\n")}", calls)
+        },
+        "teach_server" => return ("save this page for everybody here, **${quiet(said_of(given.name, "name", LONGEST_NAME)?)}**:\n>>> ${quiet(clipped(given.text ?? "(nothing, so the page goes away)", 900))}", []),
+        _ => {},
+    }
+    let who = target(j, given)?
+    if !p.server.outranks(j.who(), who) { fail Trouble { why: "The asker does not rank above that person" } }
+    match tool {
+        "time_out_member" => {
+            let minutes = std.num.min(given.minutes ?? 10, MOST_TIME_OUT_MINUTES)
+            if minutes == 0 { return ("end the time-out of <@${who.id}>", [discord("PATCH", "$base/members/${who.id}", "{\"communication_disabled_until\":null}", why)]) }
+            let until = std.time.format_rfc3339(std.time.Timestamp { ns: ((now + minutes * MINUTE_MS) * 1_000_000).to_i64() })
+            ("time out <@${who.id}> for $minutes minutes", [discord("PATCH", "$base/members/${who.id}", "{\"communication_disabled_until\":${std.json.encode(until)}}", why)])
+        },
+        "kick_member" => ("kick <@${who.id}>", [discord("DELETE", "$base/members/${who.id}", "", why)]),
+        "ban_member" => ("ban <@${who.id}>", [discord("PUT", "$base/bans/${who.id}", "{}", why)]),
+        _ => fail Trouble { why: "There is no such tool" },
+    }
+}
+
+priv fn proposed(j: Job, p: Place, call: str, task: u64, tool: str, given: Input, arguments: str, now: u64) -> Outcome needs { Store, World } fails { Broken, Trouble } {
+    if approval("message = ? AND call = ?", [text(j.asked.message), text(call)])? is .Some(a) { return concluded(j, p, a, now)? }
+    let (what, _) = plan(j, p, tool, given, now)?
+    if number("SELECT count(*) FROM approvals WHERE message = ?", [text(j.asked.message)])? >= 5 { fail Trouble { why: "Five actions are the most for one request" } }
+    let until = now + APPROVAL_MS
+    run("INSERT INTO approvals (message, call, task, tool, arguments, state, until) VALUES (?, ?, ?, ?, ?, 'asked', ?)", [text(j.asked.message), text(call), int(task), text(tool), text(arguments), int(until)])?
+    let a = approval("message = ? AND call = ?", [text(j.asked.message), text(call)])? ?? fail Trouble { why: "The approval was lost" }
+    let pinged = may_ping([j.asked.user.clone()], now)?
+    let card = "{\"flags\":$NEW_LAYOUT,\"components\":${approval_card("${a.n}:${a.message}", j.asked.user, what)},\"allowed_mentions\":{\"users\":${std.json.encode(pinged)}},\"message_reference\":{\"message_id\":${std.json.encode(j.asked.message)},\"fail_if_not_exists\":false},\"nonce\":\"${a.n}-${a.message}\",\"enforce_nonce\":true}"
+    let posted = one(discord("POST", "channels/${j.at}/messages", card)).read<Posted>()?
+    run("UPDATE approvals SET card = ? WHERE n = ?", [text(posted.id), int(a.n)])?
+    move_on(j.asked.message, "waiting")?
+    .Wait(until)
+}
+
+priv fn concluded(j: Job, p: Place, a: Approval, now: u64) -> Outcome needs { Store, World } fails { Broken, Trouble } {
+    match a.state {
+        "asked" if now < a.until => return .Wait(a.until),
+        "asked" => {
+            run("UPDATE approvals SET state = 'late' WHERE n = ?", [int(a.n)])?
+            let _ = one(discord("PATCH", "channels/${j.at}/messages/${a.card}", "{\"flags\":$NEW_LAYOUT,\"components\":${decided("Nobody confirmed this in time.")}}"))
+            return .Refused("The asker did not press a button within 15 minutes")
+        },
+        "yes" => {},
+        "no" => return .Refused("The asker pressed No"),
+        "done" => return .Said("It was done."),
+        _ => return .Refused("It may have been done already. I won't do it twice"),
+    }
+    let given = std.json.decode<Input>(a.arguments) catch { std.json.Bad { .. } => fail Trouble { why: "The approval is damaged" } }
+    let (_, calls) = plan(j, p, a.tool, given, now)?
+    let taken = Store.rows("UPDATE approvals SET state = 'doing' WHERE n = ? AND state = 'yes' RETURNING n", [int(a.n)])?
+    if taken.is_empty() { return .Refused("It may have been done already. I won't do it twice") }
+    if a.tool == "teach_server" {
+        let said = taught(j, given, now) catch {
+            Trouble { why } => { run("UPDATE approvals SET state = 'failed' WHERE n = ?", [int(a.n)])?; return .Refused(why) },
+            Broken { why } => fail Broken { why },
+        }
+        run("UPDATE approvals SET state = 'done' WHERE n = ?", [int(a.n)])?
+        return .Said(said)
+    }
+    for reply in World.send(calls) {
+        if !reply.is_fine() {
+            run("UPDATE approvals SET state = 'failed' WHERE n = ?", [int(a.n)])?
+            return .Refused(reply.problem())
+        }
+    }
+    run("UPDATE approvals SET state = 'done' WHERE n = ?", [int(a.n)])?
+    .Said("Done. The asker confirmed it.")
+}
+
+@derive(std.Json)
+pub struct Signal { pub message: str, pub task: u64, pub call: str }
+
+pub enum Pressed { NotYours, Over, Lost { why: str }, Heard { signal: Signal, yes: bool } }
+
+pub fn pressed(custom: str, who: Person, now: u64) -> Pressed needs { Store, World } fails { Broken } {
+    let parts = custom.split_once(":") catch { NotFound => return .Over }
+    let key = parts.after.split_once(":") catch { NotFound => return .Over }
+    let n = std.num.parse_u64(key.before) ?? return .Over
+    let a = approval("n = ? AND message = ?", [int(n), text(key.after)])? ?? return .Over
+    let j = job(a.message) catch { Trouble { .. } => return .Over, Broken { why } => fail Broken { why } }
+    if j.asked.user != who.id { return .NotYours }
+    if a.state != "asked" || now >= a.until { return .Over }
+    let yes = parts.before == "yes"
+    j.roles = who.roles.clone()
+    if yes {
+        let given = std.json.decode<Input>(a.arguments) catch { std.json.Bad { .. } => return .Over }
+        try {
+            let p = place(j.asked.server, j.at)?
+            let allowed = allowed_in(j.asked.server)? ?? fail Trouble { why: "I'm not allowed in this server any more" }
+            if !tools(settings()?, allowed, p.server.powers_in(p.here, who)).any({ t => t.name == a.tool }) { fail Trouble { why: "You may not do that" } }
+            let _ = plan(j, p, a.tool, given, now)?
+        } catch { Trouble { why } => return .Lost { why }, Broken { why } => fail Broken { why } }
+    }
+    run("UPDATE asks SET details = ? WHERE message = ?", [text(std.json.encode(j)), text(a.message)])?
+    let call = Store.rows("UPDATE approvals SET state = ? WHERE n = ? AND state = 'asked' RETURNING call", [text(if yes { "yes" } else { "no" }), int(n)])?
+    if call.is_empty() { return .Over }
+    move_on(a.message, "running")?
+    .Heard { signal: Signal { message: a.message.clone(), task: a.task, call: call[0].text(0) }, yes }
+}

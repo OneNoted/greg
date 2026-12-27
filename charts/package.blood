@@ -1,0 +1,6 @@
+Package {
+    name: "charts"
+    caps: []
+    deps: [Dep { name: "svg", source: .Blood }]
+    ffi: Ffi { symbols: ["charts_*", "js_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

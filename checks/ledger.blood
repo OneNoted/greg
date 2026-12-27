@@ -1,0 +1,203 @@
+namespace checks
+
+priv linear struct Held { db: bsqlite.Database }
+
+priv layer Local(held: Shared<Mutex<Held>>): greg.Store needs { std.sys.Fs } {
+    fn rows(statement: str, values: [greg.Cell]) -> Vec<greg.Row> fails { greg.Broken } {
+        held.with_mutex { mut h =>
+            let given: Vec<bsqlite.OwnedVal> = []
+            for v in values { given.push(match v { .Null => .Null, .Int(n) => .Int(n), .Text(said) => bsqlite.OwnedVal.text(said) }) }
+            found(mut h.db, statement, given) catch { e => fail greg.Broken { why: "${bsqlite.error_text(e)}: $statement" } }
+        }
+    }
+}
+
+priv fn found(mut db: bsqlite.Database, statement: str, given: Vec<bsqlite.OwnedVal>) -> Vec<greg.Row> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = if statement.starts_with("SELECT") { db.query_params(statement, given)? } else if statement.contains("RETURNING") { db.returning_params(statement, given)? } else {
+        if given.is_empty() { let _ = db.exec(statement)? } else { let _ = db.exec_params(statement, given)? }
+        return []
+    }
+    [greg.Row { cells: [cell(v) for v in row.vals] } for row in rows.rows]
+}
+
+priv fn cell(v: bsqlite.OwnedVal) -> greg.Cell {
+    if v.as_i64() is .Some(n) { return .Int(n) }
+    if v.as_str() is .Some(said) { return .Text(said) }
+    .Null
+}
+
+priv fn close(move held: Shared<Mutex<Held>>) needs { std.sys.Fs } {
+    held.release_mutex_with { move h =>
+        let Held { db } = move h
+        db.close()
+    }
+}
+
+priv const NOW: u64 = 1_798_381_511_928
+
+priv fn asked(message: str) -> greg.Asked { greg.Asked { message: message.clone(), server: "s", channel: "general", user: "ada", name: "ada" } }
+
+priv fn opened(folder: std.r#test.TempDir) -> Shared<Mutex<Held>> needs { std.sys.Fs } fails { bsqlite.Error } { Shared.new_mutex<Held>(Held { db: bsqlite.Database.open_rw("${folder.path()}/greg.db")? }) }
+
+priv fn begin() needs { greg.Store } fails { greg.Broken } {
+    greg.prepare()?
+    greg.keep_providers(["anthropic", "openai"])?
+    let _ = greg.Store.rows("INSERT INTO servers (id, by, at) VALUES ('s', 'boss', 1)", [])?
+}
+
+priv fn check_4() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    try {
+        let folder = std.r#test.TempDir.with_prefix("greg")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let held = opened(folder)?
+        defer close(move held)
+        provide { Local(held) } {
+            begin()?
+            let s = greg.settings()?
+            assert s == greg.Settings {}
+            assert greg.admit(greg.Asked { server: "elsewhere", ..asked("1") }, s, NOW)? == .Ignore
+            assert greg.admit(asked("1"), s, NOW)? is .Go(_)
+            assert greg.admit(asked("1"), s, NOW)? == .Ignore
+            assert greg.admit(asked("2"), greg.Settings { paused: true, ..s.clone() }, NOW)? == .Ignore
+            greg.block("eve", NOW + 5, "rude")?
+            assert greg.admit(greg.Asked { user: "eve", ..asked("3") }, s, NOW)? == .Ignore && greg.admit(greg.Asked { user: "eve", ..asked("3") }, s, NOW + 6)? is .Go(_)
+        }
+    } catch { greg.Broken { why } => fail Failed { why }, std.sys.IoError { path, kind } => fail Failed { why: "$path: $kind" }, e => fail Failed { why: bsqlite.error_text(e) } }
+}
+
+priv fn check_5() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    try {
+        let folder = std.r#test.TempDir.with_prefix("greg")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let held = opened(folder)?
+        defer close(move held)
+        provide { Local(held) } {
+            begin()?
+            let s = greg.Settings { user_minute: 3, ..greg.settings()? }
+            assert greg.admit(asked("1"), s, NOW)? is .Go(_)
+            assert greg.admit(asked("2"), s, NOW + 1)? is .Go(_) && greg.admit(asked("3"), s, NOW + 2)? is .Go(_)
+            assert greg.admit(asked("30"), s, NOW + 3)? == .Slow { tell: true } && greg.admit(asked("31"), s, NOW + 3)? == .Slow { tell: false }
+            for n in 1..4 { greg.settle("$n", "done", 1_000)? }
+            s.user_minute = 5
+            for n in 4..6 {
+                assert greg.admit(asked("$n"), s, NOW + n)? is .Go(_)
+                greg.settle("$n", "done", 1_000)?
+            }
+            assert greg.admit(asked("7"), s, NOW + 7)? is .Slow && greg.admit(greg.Asked { user: "ben", ..asked("8") }, s, NOW + 8)? is .Go(_)
+            assert greg.admit(asked("9"), s, NOW + 61_000)? is .Go(_)
+        }
+    } catch { greg.Broken { why } => fail Failed { why }, std.sys.IoError { path, kind } => fail Failed { why: "$path: $kind" }, e => fail Failed { why: bsqlite.error_text(e) } }
+}
+
+priv fn check_6() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    try {
+        let folder = std.r#test.TempDir.with_prefix("greg")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let held = opened(folder)?
+        defer close(move held)
+        provide { Local(held) } {
+            begin()?
+            let s = greg.Settings { day_cents: 100, ..greg.settings()? }
+            let most = greg.worst_case(s, greg.model_named(s.model)?)
+            let fits = s.day_cents * greg.CENT / most
+            let heard: u64 = 0
+            for n in 0..60 { if greg.admit(greg.Asked { user: "u$n", ..asked("m$n") }, s, NOW)? is .Go(_) { heard += 1 } }
+            assert heard == fits && heard > 0 && greg.spent_since(0)? <= s.day_cents * greg.CENT
+            for n in 0..60 { greg.settle("m$n", "done", 50_000)? }
+            assert greg.spent_since(0)? == heard * 50_000
+            greg.settle("m0", "done", 50_000)?
+            assert greg.spent_since(0)? == heard * 50_000
+            assert greg.admit(greg.Asked { user: "zoe", ..asked("later") }, s, NOW)? is .Go(_)
+            assert most < s.user_day_cents * greg.CENT
+        }
+    } catch { greg.Broken { why } => fail Failed { why }, greg.Unknown { why } => fail Failed { why }, std.sys.IoError { path, kind } => fail Failed { why: "$path: $kind" }, e => fail Failed { why: bsqlite.error_text(e) } }
+}
+
+priv fn check_7() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    try {
+        let folder = std.r#test.TempDir.with_prefix("greg")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let held = opened(folder)?
+        defer close(move held)
+        provide { Local(held) } {
+            begin()?
+            let s = greg.settings()?
+            let .Go(most) = greg.admit(asked("1"), s, NOW)? else { return assert false }
+            greg.keep_talk("1", "who broke the deploy", "it was DNS")?
+            greg.tidy(s, NOW + 2 * 60 * greg.MINUTE_MS)?
+            assert greg.spent_since(0)? == most && greg.search_talks("s", "deploy", "", ["general"], 5)?.len() == 1
+            greg.tidy(s, NOW + 31 * greg.DAY_MS)?
+            assert greg.search_talks("s", "deploy", "", ["general"], 5)?.is_empty()
+        }
+    } catch { greg.Broken { why } => fail Failed { why }, std.sys.IoError { path, kind } => fail Failed { why: "$path: $kind" }, e => fail Failed { why: bsqlite.error_text(e) } }
+}
+
+priv fn check_8() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    try {
+        let folder = std.r#test.TempDir.with_prefix("greg")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let held = opened(folder)?
+        defer close(move held)
+        provide { Local(held) } {
+            begin()?
+            let s = greg.settings()?
+            let cat = greg.remember(asked("1"), "ada", "Ada has a cat named Turing", NOW)?
+            let rule = greg.remember(asked("1"), greg.EVERYONE, "Deploys happen on Tuesdays", NOW)?
+            let _ = greg.remember(greg.Asked { channel: "mods", ..asked("1") }, "ada", "Ada was warned twice", NOW)?
+            assert greg.search_facts("s", "cats?", ["general"], 5)?.len() == 1 && greg.search_facts("s", "warned", ["general"], 5)?.is_empty() && greg.search_facts("s", "warned", ["mods"], 5)?.len() == 1
+            assert greg.search_facts("other", "cat", ["general"], 5)?.is_empty() && greg.search_facts("s", "\" OR *", ["general"], 5)?.is_empty()
+            assert greg.facts_about("s", "ada", ["general"], 9)?.len() == 1 && greg.facts_about("s", "ada", ["general", "mods"], 9)?.len() == 2
+            assert !greg.forget("s", "ben", cat, true)? && !greg.forget("s", "ada", rule, false)? && greg.forget("s", "boss", rule, true)? && greg.forget("s", "ada", cat, false)?
+            let _ = greg.admit(asked("7"), s, NOW)?
+            greg.keep_talk("7", "tldr of the outage", "DNS, again")?
+            assert greg.search_talks("s", "outages", "ada", ["general"], 5)?.len() == 1 && greg.search_talks("s", "outage", "ben", ["general"], 5)?.is_empty()
+            greg.forget_user("s", "ada")?
+            assert greg.facts_about("s", "ada", ["general", "mods"], 9)?.is_empty() && greg.search_talks("s", "outage", "", ["general"], 5)?.is_empty()
+        }
+    } catch { greg.Broken { why } => fail Failed { why }, greg.Unknown { why } => fail Failed { why }, std.sys.IoError { path, kind } => fail Failed { why: "$path: $kind" }, e => fail Failed { why: bsqlite.error_text(e) } }
+}
+
+priv fn check_9() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    try {
+        let folder = std.r#test.TempDir.with_prefix("greg")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let held = opened(folder)?
+        defer close(move held)
+        provide { Local(held) } {
+            begin()?
+            assert greg.change("day_cents", "250")?.day_cents == 250 && greg.settings()?.day_cents == 250
+            assert greg.change("model", "openai/gpt-6-luna")?.model == "openai/gpt-6-luna"
+            for (name, value) in [("day_cents", "0"), ("day_cents", "lots"), ("model", "gpt-99"), ("nothing", "1"), ("guard", "none")] { assert is_refused(name, value) }
+            greg.keep_providers(["openai"])?
+            assert is_refused("model", "anthropic/claude-haiku-5-5")
+            greg.pause(true)?
+            assert greg.settings()?.paused && greg.settings()?.day_cents == 250
+            greg.add_owner("boss", NOW)?
+            assert greg.is_admin("boss")? && !greg.is_admin("ada")?
+            assert greg.month_start(NOW) == 1_796_083_200_000
+        }
+    } catch { greg.Broken { why } => fail Failed { why }, greg.Unknown { why } => fail Failed { why }, std.sys.IoError { path, kind } => fail Failed { why: "$path: $kind" }, e => fail Failed { why: bsqlite.error_text(e) } }
+}
+
+priv fn is_refused(name: str, value: str) -> bool needs { greg.Store } { try { let _ = greg.change(name, value)?; false } catch { greg.Unknown { .. } => true, greg.Broken { .. } => false } }
+
+priv fn check_10() needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    try {
+        let folder = std.r#test.TempDir.with_prefix("greg")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let held = opened(folder)?
+        defer close(move held)
+        provide { Local(held) } {
+            begin()?
+            let s = greg.Settings { user_day_cents: 100, ..greg.settings()? }
+            assert greg.admit(asked("1"), s, NOW)? is .Go(_)
+            greg.move_on("1", "running")?
+            for n in 20..25 { assert greg.admit(asked("$n"), s, NOW + 1)? is .Go(_) }
+            assert greg.admit(asked("2"), s, NOW + 1)? is .Slow
+            greg.move_on("1", "posting")?
+            assert greg.admit(asked("3"), s, NOW + 2)? is .Go(_)
+            greg.settle("1", "done", 7)?
+            assert greg.Store.rows("SELECT cost FROM asks WHERE message = '1' AND held = 0 AND state = 'done'", [])?[0].count(0) == 7
+        }
+    } catch { greg.Broken { why } => fail Failed { why }, std.sys.IoError { path, kind } => fail Failed { why: "$path: $kind" }, e => fail Failed { why: bsqlite.error_text(e) } }
+}

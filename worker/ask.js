@@ -1,0 +1,177 @@
+import { DurableObject } from 'cloudflare:workers'
+import core from './core.wasm'
+import engine from './scripts.wasm'
+import { Agent } from './agent.mjs'
+import { alias } from './alias.js'
+import { inJavaScript } from './extension.mjs'
+import { files } from './files.mjs'
+import { look } from './pictures.js'
+import { scripts } from './scripts.mjs'
+
+const HOME = 1
+const VERDICT = 'verdict'
+const ONCE = new Set(['create_poll', 'remember', 'web_search'])
+const TRIES = 7
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+const read = bytes => JSON.parse(new TextDecoder().decode(bytes))
+const price = ({ input, cached, output }) => ({ input: input * 1_000, cache_read: cached * 1_000, output: output * 1_000, cache_write: input * 1_250, cache_write_long: input * 2_000 })
+const APIS = {
+  openai: { api: { responses: { in_place: true, strict: true } }, base: 'https://api.openai.com/v1' },
+  anthropic: { api: { anthropic: { thinking: 'marked' } }, base: 'https://api.anthropic.com' }
+}
+
+const SPEAK = 'You stopped without a word, and nobody has seen anything yet. Answer the request now with what you found, in one to three sentences and without looking anything up. If there is really nothing to say, write SILENT.'
+
+export class Ask extends DurableObject {
+  #steps = []
+  #isBehind = false
+  #showing
+
+  constructor(ctx, env) {
+    super(ctx, env)
+    const start = ctx.storage.kv.get('start')
+    if (start) this.#reopen(start)
+  }
+
+  #reopen(start) {
+    try { this.#open(start) } catch (error) { this.ctx.waitUntil(this.#break(start, error)) }
+  }
+
+  async #break(start, error) {
+    console.error('An answer broke off', String(error?.message ?? error).slice(0, 300))
+    await this.#greg('finish', { message: start.message, uncounted: 1, why: 'something broke' }).catch(() => {})
+    await this.#close()
+  }
+
+  begin(start) {
+    if (this.agent) return
+    this.ctx.storage.kv.put('start', start)
+    this.#reopen(start)
+  }
+
+  async signal({ task, call, yes }) {
+    if (!this.agent) return console.error('A button came after the end')
+    const { signalled } = read(await this.agent.submit({ signal: { task, key: { signal: VERDICT, key: call }, value: yes } }))
+    if (signalled?.how !== 'delivered') console.error('A button was not heard', JSON.stringify(signalled))
+  }
+
+  alarm() { this.agent?.ring() }
+
+  nudge() { return Boolean(this.agent) }
+
+  #open(start) {
+    const { storage } = this.ctx
+    const query = (statement, values) => storage.sql.exec(statement, ...values).raw()
+    const [provider, model] = start.model.name.split('/')
+    const id = { provider, model }
+    const extensions = [this.#tools(start)]
+    if (start.scripts) extensions.push(scripts(engine, { machine: files((statement, values) => [...query(statement, values)]) }))
+    this.agent = new Agent(core, { query, atomically: act => storage.transactionSync(act) }, {
+      models: [{ id, ...APIS[provider], context: start.context, output: start.output, price: price(start.model), levels: start.model.levels }],
+      extensions
+    }, {
+      wakes_for: 60_000,
+      alarm: at => at === null ? storage.deleteAlarm() : storage.setAlarm(at),
+      key: name => this.env[name.toUpperCase() + '_API_KEY'],
+      fetch: async (url, init) => fetch(url, { ...init, body: await this.#tuned(provider, init.body, start) }),
+      report: what => console.error('Praxis', JSON.stringify(what).slice(0, 300))
+    })
+    this.ctx.waitUntil(this.#run(start, id).catch(error => this.#break(start, error)))
+  }
+
+  async #tuned(provider, body, { output, user, instructions }) {
+    const asked = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body))
+    if (provider === 'openai') return JSON.stringify({ ...asked, max_output_tokens: output })
+    asked.metadata = { user_id: await alias(this.env.DISCORD_TOKEN, user) }
+    asked.system = asked.system?.flatMap(part => {
+      const end = part.text.indexOf(instructions) + instructions.length
+      return end < instructions.length ? [part] : [{ ...part, text: part.text.slice(0, end), cache_control: { type: 'ephemeral' } }, { ...part, text: part.text.slice(end) }]
+    })
+    for (const { cache_control } of [...asked.tools ?? [], ...asked.system ?? []]) if (cache_control) cache_control.ttl = '1h'
+    return JSON.stringify(asked)
+  }
+
+  async #greg(what, given, tries = TRIES) {
+    for (let at = 1; ; at++) {
+      try { return await this.env.GREG.getByName('greg')[what](given) } catch (error) {
+        if (at >= tries) throw error
+        await pause(100 * 2 ** at)
+      }
+    }
+  }
+
+  #show(start, name, args) {
+    this.#showing = (this.#showing ?? Promise.resolve()).then(async () => {
+      const [last] = await this.#latest()
+      const thought = (last?.blocks ?? []).filter(({ type }) => type === 'thinking').map(({ text }) => text).join(' ').trim()
+      if (thought && !this.#steps.some(step => step.thought === thought)) this.#steps.push({ thought })
+      this.#steps.push({ name, arguments: JSON.stringify(args) })
+      this.#isBehind = true
+    }).then(async () => {
+      if (!this.#isBehind) return
+      this.#isBehind = false
+      await this.#greg('show', { message: start.message, steps: this.#steps.slice(-12) }, 1)
+    }).catch(error => console.warn('Could not show the work', String(error?.message ?? error).slice(0, 200)))
+  }
+
+  async #said() {
+    const [reply] = await this.#latest()
+    return (reply?.blocks ?? []).filter(({ type }) => type === 'text').map(({ text }) => text).join('').trim()
+  }
+
+  async #latest() {
+    const { rows } = read(await this.agent.read({ entries: { conversation: HOME, from: 0, to: Number.MAX_SAFE_INTEGER, page: { limit: 1, newest_first: true } } })).entries
+    return rows[0]?.entry.messages.map(({ reply }) => reply).filter(Boolean) ?? []
+  }
+
+  #tools(start) {
+    const run = async (args, { call, ask }) => {
+      if (call.code.name === 'create_poll') {
+        if (this.ctx.storage.kv.get('polled')) throw Error('One poll is the most for one request')
+        this.ctx.storage.kv.put('polled', true)
+      }
+      const tries = ONCE.has(call.code.name) ? 1 : TRIES
+      this.#show(start, call.code.name, args)
+      for (;;) {
+        const outcome = await this.#greg('act', { message: start.message, call: call.id, task: call.task, name: call.code.name, arguments: JSON.stringify(args) }, tries)
+        if (outcome.refused) throw Error(outcome.refused.why)
+        if (outcome.said) return outcome.said.text
+        ask({ sleep: { until: outcome.wait.until, signals: [{ signal: VERDICT, key: call.id }] } })
+      }
+    }
+    return inJavaScript('greg', Object.fromEntries(start.tools.map(({ name, about, input }) => [name, { about, input, run, replay: ONCE.has(name) ? 'unsafe' : 'safe' }])))
+  }
+
+  async #run(start, model) {
+    const { agent } = this
+    await agent.submit({ furnish: { at: HOME, session: 'greg', choices: { model, instructions: start.instructions + start.about_here, thinking: start.thinking, max_turns: start.turns } } })
+    const { kv } = this.ctx.storage
+    if (!kv.get('sent')) {
+      const content = [...await look(this.env, start.pictures), { type: 'text', text: start.opening }]
+      await agent.submit({ send: { to: HOME, sending: { request: start.message, what: { input: { input: { content } } } } } })
+      kv.put('sent', true)
+    }
+    await agent.wait({ rest: { conversation: HOME } })
+    let said = await this.#said()
+    if (!said) {
+      await agent.submit({ furnish: { at: HOME, session: 'greg', choices: { model, instructions: start.instructions + start.about_here, thinking: start.thinking, max_turns: 1 } } })
+      await agent.submit({ send: { to: HOME, sending: { request: start.message + '-again', what: { input: { input: { content: [{ type: 'text', text: SPEAK }] } } } } } })
+      await agent.wait({ rest: { conversation: HOME } })
+      said = await this.#said()
+    }
+    await this.#showing
+    const { models, uncounted } = read(await agent.spending())
+    const sum = of => Object.values(models).reduce((all, one) => all + of(one), 0)
+    const cost = Math.ceil(sum(({ cost }) => cost) / 1_000)
+    const tokens = { fresh: sum(({ usage }) => usage.input), written: sum(({ usage }) => usage.cache_write), cached: sum(({ usage }) => usage.cache_read), output: sum(({ usage }) => usage.output) }
+    await this.#greg('finish', { message: start.message, said, cost, tokens, uncounted, why: said ? '' : 'no answer came' })
+    await this.#close()
+  }
+
+  async #close() {
+    this.agent?.close()
+    this.agent = undefined
+    await this.ctx.storage.deleteAlarm()
+    await this.ctx.storage.deleteAll()
+  }
+}

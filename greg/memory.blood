@@ -1,0 +1,107 @@
+namespace greg
+
+pub const EVERYONE: str = ""
+priv const LONGEST_FACT: u64 = 300
+priv const MOST_FACTS: u64 = 60
+priv const HERE: str = "channel IN (SELECT value FROM json_each(?))"
+
+pub struct Fact { pub n: u64, pub about: str, pub fact: str, pub at: u64 }
+
+pub struct Talk { pub at: u64, pub user: str, pub name: str, pub channel: str, pub question: str, pub answer: str }
+
+priv fn wanted(query: str) -> str {
+    let words: Vec<str> = []
+    let from: u64 = 0
+    for at in 0..=query.len() {
+        if at < query.len() && is_letter(query.byte(at)) { continue }
+        if at > from && words.len() < 12 { words.push("\"${query[from..at]}\"") }
+        from = at + 1
+    }
+    std.text.join(words, " OR ")
+}
+
+priv fn is_letter(c: u8) -> bool { c >= 128 || std.text.is_ascii_alnum(c) }
+
+pub fn clipped(said: str, most: u64) -> str { if said.len() <= most { said.clone() } else { "${said[..said.floor_char_boundary(most)]}…" } }
+
+pub fn remember(a: Asked, about: str, fact: str, now: u64) -> u64 needs { Store } fails { Broken, Unknown } {
+    let said = clipped(fact.trim(), LONGEST_FACT)
+    if said.is_empty() { fail Unknown { why: "There is nothing to remember." } }
+    if number("SELECT count(*) FROM memories WHERE server = ? AND about = ?", [text(a.server), text(about)])? >= MOST_FACTS { fail Unknown { why: "I already remember $MOST_FACTS things there. Forget one first." } }
+    let rows = Store.rows("INSERT INTO memories (server, channel, about, by, at) VALUES (?, ?, ?, ?, ?) RETURNING n", [text(a.server), text(a.channel), text(about), text(a.user), int(now)])?
+    let n = rows[0].count(0)
+    run("INSERT INTO facts (rowid, fact) VALUES (?, ?)", [int(n), text(said)])?
+    n
+}
+
+pub fn forget(server: str, user: str, n: u64, runs_server: bool) -> bool needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT about FROM memories WHERE n = ? AND server = ?", [int(n), text(server)])?
+    if rows.is_empty() || rows[0].text(0) != user && !(runs_server && rows[0].text(0) == EVERYONE) { return false }
+    run("DELETE FROM memories WHERE n = ?", [int(n)])?
+    run("DELETE FROM facts WHERE rowid = ?", [int(n)])?
+    true
+}
+
+pub fn soul_of(user: str) -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT soul FROM souls WHERE user = ?", [text(user)])?
+    if rows.is_empty() { "" } else { rows[0].text(0) }
+}
+
+pub fn keep_soul(user: str, soul: str, now: u64) needs { Store } fails { Broken } {
+    if soul == "" { return run("DELETE FROM souls WHERE user = ?", [text(user)])? }
+    run("INSERT INTO souls (user, soul, at) VALUES (?, ?, ?) ON CONFLICT (user) DO UPDATE SET soul = excluded.soul, at = excluded.at", [text(user), text(soul), int(now)])?
+}
+
+pub fn wants_no_pings(user: str) -> bool needs { Store } fails { Broken } { number("SELECT count(*) FROM unpinged WHERE user = ?", [text(user)])? > 0 }
+
+pub fn set_pings(user: str, are_fine: bool, now: u64) needs { Store } fails { Broken } {
+    if are_fine { return run("DELETE FROM unpinged WHERE user = ?", [text(user)])? }
+    run("INSERT OR IGNORE INTO unpinged (user, at) VALUES (?, ?)", [text(user), int(now)])?
+}
+
+pub fn forget_user(server: str, user: str) needs { Store } fails { Broken } {
+    run("DELETE FROM work WHERE user = ?", [text(user)])?
+    keep_soul(user, "", 0)?
+    run("DELETE FROM facts WHERE rowid IN (SELECT n FROM memories WHERE server = ? AND about = ?)", [text(server), text(user)])?
+    run("DELETE FROM memories WHERE server = ? AND about = ?", [text(server), text(user)])?
+    run("DELETE FROM talks WHERE rowid IN (SELECT n FROM asks WHERE server = ? AND user = ?)", [text(server), text(user)])?
+}
+
+pub fn forget_everywhere(user: str) needs { Store } fails { Broken } {
+    for r in Store.rows("SELECT server FROM memories WHERE about = ? UNION SELECT server FROM asks WHERE user = ?", [text(user), text(user)])? { forget_user(r.text(0), user)? }
+    keep_soul(user, "", 0)?
+}
+
+priv fn facts_in(rows: Vec<Row>) -> Vec<Fact> { [Fact { n: r.count(0), about: r.text(1), at: r.count(2), fact: r.text(3) } for r in rows] }
+
+pub fn facts_about(server: str, about: str, channels: Vec<str>, most: u64) -> Vec<Fact> needs { Store } fails { Broken } {
+    facts_in(Store.rows("SELECT memories.n, memories.about, memories.at, facts.fact FROM memories JOIN facts ON facts.rowid = memories.n WHERE server = ? AND about = ? AND $HERE ORDER BY memories.n DESC LIMIT ?", [text(server), text(about), text(std.json.encode(channels)), int(most)])?)
+}
+
+pub fn last_talks(server: str, user: str, channels: Vec<str>, most: u64) -> Vec<Talk> needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT asks.at, asks.n, asks.name, asks.channel, talks.question, talks.answer FROM asks JOIN talks ON talks.rowid = asks.n WHERE asks.server = ? AND asks.user = ? AND asks.$HERE ORDER BY asks.n DESC LIMIT ?", [text(server), text(user), text(std.json.encode(channels)), int(most)])?
+    [Talk { at: r.count(0), user: "${r.count(1)}", name: r.text(2), channel: r.text(3), question: r.text(4), answer: r.text(5) } for r in rows]
+}
+
+pub fn forget_talk(server: str, user: str, n: u64) needs { Store } fails { Broken } {
+    run("DELETE FROM work WHERE message IN (SELECT message FROM asks WHERE n = ? AND server = ? AND user = ?)", [int(n), text(server), text(user)])?
+    run("DELETE FROM talks WHERE rowid IN (SELECT n FROM asks WHERE n = ? AND server = ? AND user = ?)", [int(n), text(server), text(user)])?
+}
+
+pub fn search_facts(server: str, query: str, channels: Vec<str>, most: u64) -> Vec<Fact> needs { Store } fails { Broken } {
+    let words = wanted(query)
+    if words.is_empty() { return [] }
+    facts_in(Store.rows("SELECT memories.n, memories.about, memories.at, found.fact FROM (SELECT rowid AS n, fact, bm25(facts) AS score FROM facts WHERE facts MATCH ?) AS found JOIN memories ON memories.n = found.n WHERE server = ? AND $HERE ORDER BY found.score LIMIT ?", [text(words), text(server), text(std.json.encode(channels)), int(most)])?)
+}
+
+pub fn keep_talk(message: str, question: str, answer: str) needs { Store } fails { Broken } {
+    run("DELETE FROM talks WHERE rowid IN (SELECT n FROM asks WHERE message = ?)", [text(message)])?
+    run("INSERT INTO talks (rowid, question, answer) SELECT n, ?, ? FROM asks WHERE message = ?", [text(question), text(answer), text(message)])?
+}
+
+pub fn search_talks(server: str, query: str, user: str, channels: Vec<str>, most: u64) -> Vec<Talk> needs { Store } fails { Broken } {
+    let words = wanted(query)
+    if words.is_empty() { return [] }
+    let rows = Store.rows("SELECT asks.at, asks.user, asks.name, asks.channel, found.question, found.answer FROM (SELECT rowid AS n, question, answer, bm25(talks) AS score FROM talks WHERE talks MATCH ?) AS found JOIN asks ON asks.n = found.n WHERE server = ? AND (? = '' OR user = ?) AND $HERE ORDER BY found.score LIMIT ?", [text(words), text(server), text(user), text(user), text(std.json.encode(channels)), int(most)])?
+    [Talk { at: r.count(0), user: r.text(1), name: r.text(2), channel: r.text(3), question: r.text(4), answer: r.text(5) } for r in rows]
+}

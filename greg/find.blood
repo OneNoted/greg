@@ -1,0 +1,153 @@
+namespace greg
+
+priv struct Spotted { m: Quoted, score: u64 }
+
+priv const MOST_WORDINGS: u64 = 8
+priv const MOST_HITS: u64 = 40
+priv const PAGE_OF_HITS: u64 = 25
+priv const MORE_PAGES: u64 = 2
+priv const WITH_TALK: u64 = 8
+priv const TALK: u64 = 9
+priv const UNFINISHED: str = "-# "
+priv const LONGEST_FINDINGS: u64 = 60_000
+
+priv fn stamp_of(day: Option<str>, plus: u64) -> str fails { Trouble } {
+    let said = (day ?? "").trim()
+    if said == "" { return "" }
+    let at = std.time.parse_rfc3339("${said}T00:00:00Z") catch { std.Malformed { .. } => fail Trouble { why: "Give days like 2026-12-01" } }
+    let ms = (at.ns / 1_000_000).to_u64() + plus
+    if ms <= DISCORD_EPOCH { return "" }
+    "${(ms - DISCORD_EPOCH) << 22}"
+}
+
+priv fn words_of(said: str) -> Vec<str> { ["$w" for w in said.lower().split_whitespace() if w.len() > 2] }
+
+priv const FEW: u64 = 6
+priv const MOST_PAIRS: u64 = 6
+
+priv fn pairs(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in 0..words.len() { for b in a + 1..words.len() { if out.len() < MOST_PAIRS { out.push("${words[a]} ${words[b]}") } } }
+    out
+}
+
+priv fn matched(content: str, words: Vec<str>) -> u64 {
+    let low = content.lower()
+    let n: u64 = 0
+    for w in words { if low.contains(w) { n += 1 } }
+    n
+}
+
+priv fn is_open(m: Quoted, open: Vec<str>, threads: Vec<Channel>) -> bool {
+    if open.contains(m.channel_id) { return true }
+    for t in threads { if t.id == m.channel_id { return !t.is_private() && open.contains(t.parent_id ?? "") } }
+    false
+}
+
+priv fn gathered(replies: Vec<Reply>, open: Vec<str>, words: Vec<str>, j: Job, mut hits: Vec<Spotted>) {
+    for reply in replies {
+        let found = reply.read<Found>() catch { Trouble { .. } => continue }
+        for group in found.messages {
+            for m in group {
+                if m.author.id == j.me || m.id == j.asked.message || !is_open(m, open, found.threads) { continue }
+                if hits.find_index({ h => h.m.id == m.id }) is .Some(at) { hits[at].score += 3; continue }
+                let more = m.content.clone()
+                for e in m.embeds { if e.description is .Some(said) { more.push(" $said") } }
+                for s in m.message_snapshots { more.push(" ${s.message.content}") }
+                hits.push(Spotted { m: m.clone(), score: 10 * matched(more, words) + 3 })
+            }
+        }
+    }
+}
+
+priv fn out_of_sight(f: Found, open: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for group in f.messages { for m in group { if !is_open(m, open, f.threads) { n += 1 } } }
+    n
+}
+
+priv fn seek(base: str, some: Vec<str>, ways: str) -> Vec<Call> { [discord("GET", "${base}limit=25${wording(w)}$ways") for w in some] }
+
+pub fn search_messages(j: Job, r: Reach, given: Input, now: u64) -> str needs { World } fails { Trouble } {
+    let open: Vec<str> = if given.channel is .Some(_) { [may_read(r, given.channel)?] } else { r.open.clone() }
+    if open.is_empty() { fail Trouble { why: "There is no channel that I may search from here" } }
+    let query = clipped((given.query ?? "").trim(), 200)
+    let filters: str = ""
+    if given.user is .Some(_) { filters.push("&author_id=${id_of(given.user, "user")?}") }
+    if given.mentions is .Some(_) { filters.push("&mentions=${id_of(given.mentions, "user")?}") }
+    let has = (given.has ?? "").trim().lower()
+    if has != "" {
+        if !(has is "image" | "video" | "file" | "link" | "poll" | "sticker" | "sound") { fail Trouble { why: "has is one of image, video, file, link, poll, sticker, sound" } }
+        filters.push("&has=$has")
+    }
+    if query == "" && filters == "" { fail Trouble { why: "Give words, a person, or both" } }
+    let (from, to) = (stamp_of(given.since, 0)?, stamp_of(given.until, DAY_MS)?)
+    if from != "" { filters.push("&min_id=$from") }
+    if to != "" { filters.push("&max_id=$to") }
+    let sort = (given.sort ?? "best").trim().lower()
+    let order: str = if sort == "oldest" { "&sort_by=timestamp&sort_order=asc" } else if sort == "newest" || query == "" { "&sort_by=timestamp&sort_order=desc" } else { "&sort_by=relevance" }
+    let base = "guilds/${r.server.id}/messages/search?"
+    let nsfw: str = if r.nsfw { "&include_nsfw=true" } else { "" }
+    let wordings: Vec<str> = [query.clone()]
+    for w in given.also { if w.trim() != "" && wordings.len() < MOST_WORDINGS && query != "" { wordings.push(clipped(w.trim(), 200)) } }
+    let ways = "$filters$order$nsfw${named(open)}"
+    let asking = seek(base, wordings, ways)
+    for page in 1..=MORE_PAGES { asking.push(discord("GET", "${base}limit=$PAGE_OF_HITS&offset=${page * PAGE_OF_HITS}${wording(query)}$ways")) }
+    let pages = asking.len()
+    let is_headcount = query == "" && given.channel is .None && given.user is .Some(_) && given.mentions is .None && has == "" && from == "" && to == ""
+    if is_headcount {
+        let count = "${base}limit=1&include_nsfw=true$filters"
+        asking.push(discord("GET", count))
+        if !r.hidden.is_empty() { asking.push(discord("GET", "$count${named(r.hidden)}")) }
+    }
+    let replies = World.send(asking)
+    if replies.len() < asking.len() { fail Trouble { why: "Discord did not answer" } }
+    let first = replies[0].read<Found>()?
+    let words: Vec<str> = []
+    for w in wordings { for part in words_of(w) { if !words.contains(part) { words.push(part.clone()) } } }
+    let hits: Vec<Spotted> = []
+    gathered(replies.slice(0, pages), open, words, j, mut hits)
+    let main = words_of(query)
+    let loose = hits.len() < FEW && main.len() > 1
+    if loose && main.len() > 2 { gathered(World.send(seek(base, pairs(main), ways)), open, words, j, mut hits) }
+    if hits.is_empty() && main.len() > 1 {
+        main.sort_by { a, b => b.len().cmp(a.len()) }
+        gathered(World.send(seek(base, main.slice(0, 2), ways)), open, words, j, mut hits)
+    }
+    let hidden: u64 = out_of_sight(first, open)
+    let read = PAGE_OF_HITS * (MORE_PAGES + 1)
+    for at in wordings.len()..pages {
+        if (try replies[at].read<Found>()) is .Ok(next) { hidden += out_of_sight(next, open) } else { read = PAGE_OF_HITS }
+    }
+    let total: Option<u64> = if first.total_results is .Some(n) && (hidden == 0 || n <= read) { .Some(n.saturating_sub(hidden)) } else { .None }
+    if is_headcount {
+        total = .None
+        if (try replies[pages].read<Found>()) is .Ok(all) {
+            if r.hidden.is_empty() { total = all.total_results } else if (try replies[pages + 1].read<Found>()) is .Ok(gone) && all.total_results is .Some(n) && gone.total_results is .Some(less) { total = .Some(n.saturating_sub(less)) }
+        }
+    }
+    let what: str = if query == "" { "" } else { " with all of “$query”" }
+    let where_to = if is_headcount { "everything that the asker can read" } else if given.channel is .Some(_) { "that channel" } else { "the ${open.len()} channels that may be quoted here" }
+    let scope: str = if total is .Some(n) { "$n messages$what in $where_to, threads included${if from == "" && to == "" { ", since the beginning" } else { "" }}. Discord also counts forwarded messages and other forms of a word." } else { "Discord can't count them just now, so don't give a number." }
+    if given.channel is .None && r.withheld > 0 { scope.push(" ${r.withheld} more channels that the asker can open are left out, because not everybody who sees this channel can open them. The asker can ask me there.") }
+    let is_home = r.server.id == j.asked.server
+    if !is_home { hits.retain({ h => h.m.author.id != j.me }) }
+    if hits.is_empty() { return "$scope Nothing to show from $where_to. Try other words, fewer words, or a person." }
+    if sort is "best" && query != "" { hits.sort_by { a, b => if a.score != b.score { b.score.cmp(a.score) } else { b.m.id.cmp(a.m.id) } } }
+    hits.truncate(MOST_HITS)
+    let shown = std.num.min(hits.len(), if query == "" && sort != "best" { 0 } else { WITH_TALK })
+    let talks = World.send([discord("GET", "channels/${hits[at].m.channel_id}/messages?around=${hits[at].m.id}&limit=$TALK") for at in 0..shown])
+    let out: Vec<str> = []
+    for at in 0..hits.len() {
+        let h: view Spotted = hits[at]
+        if at < talks.len() && (try talks[at].read<Vec<Quoted>>()) is .Ok(around) && around.len() > 1 {
+            let told: Vec<str> = []
+            for m in around { if m.author.id != j.me || is_home && !m.content.starts_with(UNFINISHED) { told.push("${if m.id == h.m.id { ">> " } else { "   " }}${line(m, j.me)}") } }
+            told.reverse()
+            out.push("In <#${h.m.channel_id}>, the hit is marked with >>\n${std.text.join(told, "\n")}")
+        } else { out.push("In <#${h.m.channel_id}> ${line(h.m, j.me)}") }
+    }
+    "$scope${if loose { " Few or none have all the words, so some of these have only a part of them." } else { "" }} ${hits.len()} shown, ${if sort == "best" && query != "" { "best first" } else { "$sort first" }}:\n${clipped(std.text.join(out, "\n"), LONGEST_FINDINGS)}"
+}
+
+priv fn wording(said: str) -> str { if said == "" { "" } else { "&slop=100&content=${escaped(said)}" } }

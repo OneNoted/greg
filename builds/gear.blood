@@ -1,0 +1,158 @@
+namespace builds
+
+pub const KEYS: [str; 5] = ["str", "dex", "int", "def", "agi"]
+
+pub struct Stat { pub name: str, pub value: f64 }
+
+@derive(Copy)
+pub struct Load { pub needs: [i64; 5], pub gives: [i64; 5], pub lifts: [bool; 5] }
+
+pub struct Gear { pub id: u64, pub name: str, pub kind: str, pub tier: str, pub level: u64, pub class: str, pub slots: u64, pub speed: str, pub dps: f64, pub stats: Vec<Stat>, pub majors: Vec<str>, pub limits: str, pub load: Load, pub hits: [(f64, f64); 6], pub set: Option<u64>, pub moved: Option<u64> }
+
+pub struct SetOf { pub name: str, pub items: Vec<str>, pub bonuses: Vec<Gear>, pub banned: Vec<bool> }
+
+pub struct Stock { pub gear: Vec<Gear>, pub moved: Vec<(u64, u64)>, pub sets: Vec<SetOf> }
+
+pub fn Gear.stat(g: Gear, name: str) -> f64 {
+    for s in g.stats { if s.name == name { return s.value } }
+    0.0
+}
+
+priv fn is_reversed(name: str) -> bool { name.starts_with("spPct") || name.starts_with("spRaw") }
+
+priv fn is_rolled(name: str) -> bool {
+    !(name is "hp" | "eDef" | "tDef" | "wDef" | "fDef" | "aDef" | "str" | "dex" | "int" | "def" | "agi" | "strReq" | "dexReq" | "intReq" | "defReq" | "agiReq")
+}
+
+priv fn rounded(v: f64) -> f64 {
+    let whole = (v + 0.5).floor()
+    if whole == 0.0 && v != 0.0 { if v > 0.0 { 1.0 } else { -1.0 } } else { whole }
+}
+
+priv fn best(name: str, base: f64) -> f64 { if base == 0.0 { 0.0 } else if (base > 0.0) != is_reversed(name) { rounded(base * 1.3) } else { rounded(base * 0.7) } }
+
+priv fn texts(c: std.json.Cursor) -> Vec<str> { std.json.decode_bytes<Vec<str>>(c.raw() catch { std.json.Bad { .. } => return [] }) catch { std.json.Bad { .. } => [] } }
+
+priv fn range_of(said: str) -> (f64, f64) {
+    let cut = said.split_once("-") catch { NotFound => return (0.0, 0.0) }
+    (std.num.parse_f64(cut.before) ?? 0.0, std.num.parse_f64(cut.after) ?? 0.0)
+}
+
+@derive(std.Json)
+priv struct Fixed { raw: f64 = 0.0 }
+
+priv fn gear_of(move c: std.json.Cursor, always_fixed: bool = false) -> Gear {
+    let g = Gear { id: 0, name: "", kind: "", tier: "", level: 0, class: "", slots: 0, speed: "", dps: 0.0, stats: [], majors: [], limits: "", load: Load { needs: [0; 5], gives: [0; 5], lifts: [false; 5] }, hits: [(0.0, 0.0); 6], set: .None, moved: .None }
+    let is_fixed = always_fixed
+    let exact: Vec<str> = []
+    while (c.next_field() catch { std.json.Bad { .. } => .None }) is .Some(f) {
+        let key = f.key_str() catch { std.json.Bad { .. } => continue }
+        let kind = f.value.kind() catch { std.json.Bad { .. } => continue }
+        match key {
+            "sets" | "icon" | "lore" | "elements" | "emblem" | "dropInfo" | "drop" | "quest" | "category" | "alias" => {},
+            "nDam" | "eDam" | "tDam" | "wDam" | "fDam" | "aDam" => g.hits[COLUMNS[..].find_index({ c => c == key[0..1] }) ?? 0] = range_of(f.value.as_str() ?? ""),
+            "displayName" => g.name = f.value.as_str() ?? "",
+            "name" => if g.name == "" { g.name = f.value.as_str() ?? "" },
+            "type" => g.kind = f.value.as_str() ?? "",
+            "tier" => g.tier = f.value.as_str() ?? "",
+            "classReq" => g.class = f.value.as_str() ?? "",
+            "atkSpd" => g.speed = f.value.as_str() ?? "",
+            "restrict" => g.limits = f.value.as_str() ?? "",
+            "fixID" => is_fixed = is_fixed || (f.value.as_bool() ?? false),
+            "majorIds" => g.majors = texts(f.value),
+            "remapID" => g.moved = .Some((f.value.as_f64() ?? 0.0).to_u64()),
+            "id" => g.id = (f.value.as_f64() ?? 0.0).to_u64(),
+            "lvl" => g.level = (f.value.as_f64() ?? 0.0).to_u64(),
+            "slots" => g.slots = (f.value.as_f64() ?? 0.0).to_u64(),
+            "averageDps" => g.dps = f.value.as_f64() ?? 0.0,
+            _ => {
+                if kind == .Number { g.stats.push(Stat { name: key, value: f.value.as_f64() ?? 0.0 }) } else if kind == .Object {
+                    let raw = f.value.raw() catch { std.json.Bad { .. } => continue }
+                    let fixed = std.json.decode_bytes<Fixed>(raw) catch { std.json.Bad { .. } => continue }
+                    exact.push(key.clone())
+                    g.stats.push(Stat { name: key, value: fixed.raw })
+                }
+            },
+        }
+    }
+    for p in 0..5u64 {
+        g.load.needs[p] = std.num.max(g.stat("${KEYS[p]}Req").to_i64(), 0)
+        g.load.gives[p] = g.stat("${KEYS[p]}").to_i64()
+        g.load.lifts[p] = g.load.gives[p] > 0
+    }
+    if !is_fixed { for s in mut g.stats { if is_rolled(s.name) && !exact.contains(s.name) { s.value = best(s.name, s.value) } } }
+    g
+}
+
+priv fn all_of(data: [u8], list: str) -> Vec<Gear> {
+    let out: Vec<Gear> = []
+    let top = std.json.Cursor.new(data)
+    let items = top.field(list) catch { std.json.Bad { .. } => return out }
+    while (items.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(item) { out.push(gear_of(move item)) }
+    out
+}
+
+priv fn sets_in(data: [u8]) -> Vec<SetOf> {
+    let out: Vec<SetOf> = []
+    let top = std.json.Cursor.new(data)
+    let all = top.field("sets") catch { std.json.Bad { .. } => return out }
+    while (all.next_field() catch { std.json.Bad { .. } => .None }) is .Some(s) {
+        let found = SetOf { name: s.key_str() ?? "", items: texts(s.value.field("items") catch { std.json.Bad { .. } => continue }), bonuses: [], banned: [] }
+        let bonuses = s.value.field("bonuses") catch { std.json.Bad { .. } => continue }
+        while (bonuses.next_elem() catch { std.json.Bad { .. } => .None }) is .Some(b) {
+            found.banned.push(b.bool_or("illegal", false) ?? false)
+            found.bonuses.push(gear_of(move b, true))
+        }
+        out.push(move found)
+    }
+    out
+}
+
+pub fn stock_of(data: [u8], list: str) -> Stock {
+    let out = Stock { gear: [], moved: [], sets: sets_in(data) }
+    let homes: Map<str, u64> = Map.new()
+    for n in 0..out.sets.len() { for name in out.sets[n].items { homes.insert(name.clone(), n) } }
+    for g in move all_of(data, list) {
+        if g.moved is .Some(to) { out.moved.push((g.id, to)); continue }
+        g.set = homes.get_cloned(g.name)
+        if g.set is .Some(n) { for b in out.sets[n].bonuses { for p in 0..5u64 { if b.load.gives[p] > 0 { g.load.lifts[p] = true } } } }
+        out.gear.push(move g)
+    }
+    out
+}
+
+pub fn Stock.find(s: Stock, id: u64) -> Option<Gear> {
+    let wanted = id
+    for m in s.moved { if m.0 == id { wanted = m.1 } }
+    for g in s.gear { if g.id == wanted { return .Some(g.clone()) } }
+    .None
+}
+
+pub fn told_name(name: str) -> str {
+    let element = match "${name[0..1]}" { "e" => "earth", "t" => "thunder", "w" => "water", "f" => "fire", "a" => "air", "n" => "neutral", "r" => "elemental", _ => "" }
+    if element != "" && name.len() > 4 {
+        let rest = "${name[1..]}"
+        let what = match rest { "DamPct" => " damage %", "DamRaw" => " damage", "SdPct" => " spell damage %", "SdRaw" => " spell damage", "MdPct" => " main attack damage %", "MdRaw" => " main attack damage", "DefPct" => " defence %", _ => "" }
+        if what != "" { return "$element$what" }
+    }
+    match name {
+        "hp" => "health", "hpBonus" => "health bonus", "hprRaw" => "health regen", "hprPct" => "health regen %", "mr" => "mana regen", "ms" => "mana steal", "ls" => "life steal", "maxMana" => "max mana",
+        "sdPct" => "spell damage %", "sdRaw" => "spell damage", "mdPct" => "main attack damage %", "mdRaw" => "main attack damage", "damPct" => "damage %", "damRaw" => "damage", "critDamPct" => "critical damage %",
+        "spd" => "walk speed %", "sprint" => "sprint %", "sprintReg" => "sprint regen %", "jh" => "jump height", "xpb" => "XP bonus %", "lb" => "loot bonus %", "lq" => "loot quality %", "eSteal" => "stealing %",
+        "poison" => "poison", "thorns" => "thorns %", "ref" => "reflection %", "expd" => "exploding %", "atkTier" => "attack speed tiers", "healPct" => "healing %", "kb" => "knockback %", "slowEnemy" => "slow enemy %", "weakenEnemy" => "weaken enemy %",
+        "str" => "strength", "dex" => "dexterity", "int" => "intelligence", "def" => "defence", "agi" => "agility", "eDef" => "earth defence", "tDef" => "thunder defence", "wDef" => "water defence", "fDef" => "fire defence", "aDef" => "air defence",
+        "spPct1" => "1st spell cost %", "spPct2" => "2nd spell cost %", "spPct3" => "3rd spell cost %", "spPct4" => "4th spell cost %", "spRaw1" => "1st spell cost", "spRaw2" => "2nd spell cost", "spRaw3" => "3rd spell cost", "spRaw4" => "4th spell cost",
+        "strReq" => "needs strength", "dexReq" => "needs dexterity", "intReq" => "needs intelligence", "defReq" => "needs defence", "agiReq" => "needs agility",
+        other => other.clone(),
+    }
+}
+
+pub fn figure(v: f64) -> str {
+    let whole = v.abs().round().to_u64()
+    if v < 0.0 && whole > 0 { "-$whole" } else { "$whole" }
+}
+
+pub fn Gear.told(g: Gear) -> str {
+    let stats = std.text.join(["${told_name(s.name)} ${figure(s.value)}" for s in g.stats if s.value != 0.0], ", ")
+    "${g.name} (${g.tier} ${g.kind}, level ${g.level}${if g.class == "" { "" } else { ", ${g.class}" }}${if g.slots == 0 { "" } else { ", ${g.slots} powder slots" }}${if g.dps == 0.0 { "" } else { ", ${figure(g.dps)} base DPS, ${g.speed.lower().replace("_", " ")}" }}${if g.limits == "" { "" } else { ", ${g.limits}" }}): $stats${if g.majors.is_empty() { "" } else { ". Major IDs: ${std.text.join(g.majors, ", ")}" }}"
+}

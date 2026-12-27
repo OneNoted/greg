@@ -1,0 +1,86 @@
+namespace checks
+
+@derive(Copy)
+priv struct Dice { at: u64 }
+
+priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.at ^= d.at << 13
+    d.at ^= d.at >> 7
+    d.at ^= d.at << 17
+    d.at % sides
+}
+
+priv fn Dice.bits(mut d: Dice) -> str {
+    let picked: u64 = 0
+    for bit in [greg.VIEW, greg.HISTORY] { if d.roll(3) == 0 { picked |= bit } }
+    if d.roll(40) == 0 { picked |= greg.ADMINISTRATOR }
+    "$picked"
+}
+
+priv fn Dice.channel(mut d: Dice, id: str) -> greg.Channel {
+    let overwrites: Vec<greg.Overwrite> = []
+    for who in ["s", "r1", "r2", "r3"] {
+        if d.roll(3) == 0 { overwrites.push(greg.Overwrite { id: "$who", allow: d.bits(), deny: d.bits() }) }
+    }
+    for who in ["u1", "u2"] { if d.roll(5) == 0 { overwrites.push(greg.Overwrite { id: "$who", kind: 1, allow: d.bits(), deny: d.bits() }) } }
+    greg.Channel { id: id.clone(), permission_overwrites: overwrites }
+}
+
+priv fn Dice.some_roles(mut d: Dice) -> Vec<str> { ["$name" for name in ["r1", "r2", "r3"] if d.roll(2) == 0] }
+
+priv fn check_1() fails { Failed } {
+    let d = Dice { at: 0x9E3779B97F4A7C15 }
+    let (allowed, leaks): (u64, u64) = (0, 0)
+    for _ in 0..12_000 {
+        let roles = [greg.Role { id: "$name", permissions: d.bits(), members: 3 } for name in ["s", "r1", "r2", "r3"]]
+        let named = [greg.Person { id: "$id", roles: d.some_roles() } for id in ["u1", "u2"]]
+        let s = greg.Server { id: "s", owner_id: "boss", roles, named }
+        let (source, here) = (d.channel("source"), d.channel("here"))
+        if !s.is_as_open(source, here) { continue }
+        allowed += 1
+        for who in s.named { if s.sees(here, who) && !s.sees(source, who) { leaks += 1 } }
+        for held in 0..8 {
+            let who = greg.Person { id: "u3", roles: ["r${n + 1}" for n in 0..3 if held >> n & 1 == 1] }
+            if s.sees(here, who) && !s.sees(source, who) { leaks += 1 }
+        }
+    }
+    assert leaks == 0
+    assert allowed > 500
+}
+
+priv fn town() -> greg.Server {
+    let seen = "${greg.VIEW | greg.HISTORY}"
+    greg.Server {
+        id: "s"
+        owner_id: "boss"
+        roles: [greg.Role { id: "s", permissions: seen.clone() }, greg.Role { id: "mod", permissions: "${greg.TIME_OUT}", position: 5, members: 2 }, greg.Role { id: "admin", permissions: "${greg.ADMINISTRATOR}", position: 9, members: 1 }]
+        channels: [
+            greg.Channel { id: "general" },
+            greg.Channel { id: "random" },
+            greg.Channel { id: "mods", permission_overwrites: [greg.Overwrite { id: "s", deny: "${greg.VIEW}" }, greg.Overwrite { id: "mod", allow: "${greg.VIEW}" }] },
+            greg.Channel { id: "adult", nsfw: true },
+            greg.Channel { id: "voice", kind: 2 },
+        ]
+    }
+}
+
+priv fn asks(from: str, about: str, roles: Vec<str>) -> bool {
+    let s = town()
+    let (.Some(here), .Some(source)) = (s.channel(from), s.channel(about)) else { return false }
+    s.may_quote(source, here, greg.Person { id: "u", roles: roles.clone() })
+}
+
+priv fn check_2() fails { Failed } {
+    assert asks("general", "random", []) && asks("general", "general", [])
+    assert !asks("general", "mods", []) && !asks("general", "mods", ["mod"]) && !asks("general", "mods", ["admin"])
+    assert asks("mods", "mods", ["mod"]) && asks("mods", "general", ["mod"]) && !asks("mods", "mods", [])
+    assert !asks("general", "adult", []) && asks("adult", "general", []) && !asks("general", "voice", [])
+}
+
+priv fn check_3() fails { Failed } {
+    let s = town()
+    let (mod, admin, member, boss) = (greg.Person { id: "m", roles: ["mod"] }, greg.Person { id: "a", roles: ["admin"] }, greg.Person { id: "u" }, greg.Person { id: "boss" })
+    assert s.outranks(mod, member) && s.outranks(admin, mod) && s.outranks(boss, admin)
+    assert !s.outranks(mod, admin) && !s.outranks(mod, mod) && !s.outranks(admin, boss) && !s.outranks(member, member)
+    assert s.powers(mod) & greg.TIME_OUT != 0 && s.powers(member) & greg.TIME_OUT == 0 && s.powers(boss) == std.u64.MAX
+}

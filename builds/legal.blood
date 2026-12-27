@@ -1,0 +1,198 @@
+namespace builds
+
+pub const SKILLS: [str; 5] = ["strength", "dexterity", "intelligence", "defence", "agility"]
+priv const TOMES: [str; 14] = ["weaponTome", "weaponTome", "armorTome", "armorTome", "armorTome", "armorTome", "guildTome", "lootrunTome", "gatherXpTome", "gatherXpTome", "dungeonXpTome", "dungeonXpTome", "mobXpTome", "mobXpTome"]
+pub const GUILD_TOME: u64 = 6
+pub const TREE_POINTS: [u64; 121] = [1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12, 13, 14, 14, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 20, 21, 21, 22, 22, 23, 23, 23, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 33, 33, 34, 34, 34, 35, 35, 35, 36, 36, 36, 37, 37, 37, 38, 38, 38, 38, 39, 39, 39, 39, 40, 40, 40, 40, 41, 41, 41, 41, 42, 42, 42, 42, 43, 43, 43, 43, 44, 44, 44, 44, 45, 45, 45, 46, 46, 46, 47, 47, 47, 48, 48, 48, 49, 49, 49, 49, 50, 50]
+
+@derive(std.Json)
+pub struct Tier { pub abilities: Vec<Node> = [] }
+
+@derive(std.Json)
+pub struct Aspect { pub id: u64 = 0, @std.Json(rename: "displayName") pub name: str = "", pub tier: str = "", pub tiers: Vec<Tier> = [] }
+
+pub struct Worn { pub slot: u64, pub gear: Gear }
+
+pub struct Whole { pub build: Build, pub worn: Vec<Worn>, pub tomes: Vec<(u64, Gear)>, pub nodes: Vec<Node>, pub on: Vec<u64>, pub extras: Vec<u64>, pub aspects: Vec<Aspect>, pub lost: Vec<str>, pub unsure: Vec<str>, pub has_custom: bool }
+
+pub struct Points { pub lacks: Need, pub assigned: [i64; 5], pub ends: [i64; 5] }
+
+pub fn joined(names: Vec<str>) -> str {
+    let last = names.len().saturating_sub(1)
+    if last == 0 { std.text.join(names, "") } else { "${std.text.join(names.slice(0, last), ", ")} and ${names[last]}" }
+}
+
+pub fn class_for(weapon: str) -> str { match weapon { "bow" => "archer", "spear" => "warrior", "wand" => "mage", "dagger" => "assassin", "relik" => "shaman", _ => "" } }
+
+pub fn is_fit(g: Gear, slot: u64) -> bool { if slot == WEAPON { is_weapon(g.kind) } else { g.kind == SLOTS[slot] } }
+
+pub fn is_allowed(g: Gear, level: u64, class: str) -> bool { g.level <= level && (g.class == "" || class == "" || g.class == class) }
+
+priv fn misfit(g: Gear, slot: u64, level: u64, class: str) -> Option<str> {
+    if !is_fit(g, slot) { return .Some("${g.name} can't be worn as ${SLOTS[slot]}") }
+    if is_allowed(g, level, class) { return .None }
+    .Some(if g.level > level { "${g.name} needs level ${g.level}, and the build is for level $level" } else { "${g.name} is only for the class ${g.class}" })
+}
+
+pub fn most_of(s: SetOf) -> u64 {
+    for n in 0..s.banned.len() { if s.banned[n] { return n } }
+    s.banned.len()
+}
+
+priv fn crowd(s: SetOf, names: Vec<str>) -> Option<str> {
+    let count = names.len()
+    if count == 0 || count <= s.banned.len() && !s.banned[count - 1] { return .None }
+    let most = most_of(s)
+    let limit = "only ${if most == 1 { "one" } else { "$most" }} can be worn"
+    if names.all({ n => n == names[0] }) { return .Some("${names[0]} is in it $count times, but it is one of the ${s.name} items, and $limit") }
+    .Some("${joined(names)} are ${if count == 2 { "both" } else { "all" }} ${s.name} items, $limit")
+}
+
+priv fn crowds(gear: Vec<Gear>, sets: Vec<SetOf>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in 0..sets.len() { if crowd(sets[n], [g.name.clone() for g in gear if g.set == .Some(n)]) is .Some(why) { out.push(why) } }
+    out
+}
+
+priv fn powder_problem(g: Gear, powders: Vec<u64>, tiers: u64) -> Option<str> {
+    if powders.len() > g.slots { return .Some("${g.name} has ${g.slots} powder slots, not ${powders.len()}") }
+    for p in powders {
+        let tier = p % tiers
+        if g.level < POWDER_LEVELS[tier] { return .Some("${g.name} is level ${g.level}, and powders of tier ${tier + 1} need an item of level ${POWDER_LEVELS[tier]}") }
+    }
+    .None
+}
+
+pub fn points_of(w: Whole, sets: Vec<SetOf>) -> Points {
+    let loads = [g.gear.load for g in w.worn if g.slot != WEAPON]
+    let weapon: Option<Load> = .None
+    let sum: [i64; 5] = [0; 5]
+    for g in w.worn {
+        if g.slot == WEAPON { weapon = .Some(g.gear.load) }
+        for p in 0..5u64 { sum[p] += g.gear.load.gives[p] }
+    }
+    for t in w.tomes { if t.0 == GUILD_TOME { loads.push(t.1.load); for p in 0..5u64 { sum[p] += t.1.load.gives[p] } } }
+    for n in 0..sets.len() {
+        let count: u64 = 0
+        for g in w.worn { if g.gear.set == .Some(n) { count += 1 } }
+        if count > 0 && count <= sets[n].bonuses.len() { for p in 0..5u64 { sum[p] += sets[n].bonuses[count - 1].load.gives[p] } }
+    }
+    let need = least_points(loads, weapon, [0; 5])
+    let out = Points { lacks: Need { assigned: [0; 5], total: 0 }, assigned: [0; 5], ends: [0; 5] }
+    for p in 0..5u64 {
+        out.assigned[p] = if w.build.points[p] is .Some(end) && w.unsure.is_empty() { end - sum[p] } else { need.assigned[p] }
+        out.ends[p] = out.assigned[p] + sum[p]
+    }
+    if w.build.points.any({ p => p is .Some(_) }) { out.lacks = least_points(loads, weapon, out.assigned) }
+    out
+}
+
+pub fn Points.spent(p: Points) -> i64 { p.assigned[0] + p.assigned[1] + p.assigned[2] + p.assigned[3] + p.assigned[4] }
+
+priv fn saving_tome(w: Whole, books: Vec<Gear>) -> str {
+    if w.tomes.any({ t => t.0 == GUILD_TOME }) || w.build.points.any({ p => p is .Some(_) }) { return "" }
+    let loads = [g.gear.load for g in w.worn if g.slot != WEAPON]
+    let weapon: Option<Load> = .None
+    for g in w.worn { if g.slot == WEAPON { weapon = .Some(g.gear.load) } }
+    for b in books {
+        if b.kind != "guildTome" || b.level > w.build.level { continue }
+        loads.push(b.load)
+        if least_points(loads, weapon, [0; 5]).fits(points_available(w.build.level)) { return ". It would work with the guild tome ${b.name}" }
+        loads.truncate(loads.len() - 1)
+    }
+    ""
+}
+
+priv fn point_problems(w: Whole, sets: Vec<SetOf>, books: Vec<Gear>) -> Vec<str> {
+    let out: Vec<str> = []
+    let points = points_of(w, sets)
+    let (room, spent) = (points_available(w.build.level), points.spent())
+    if spent > room { out.push("It needs $spent skill points, and level ${w.build.level} has $room") }
+    for p in 0..5u64 {
+        if points.assigned[p] > MOST_IN_ONE { out.push("It needs ${points.assigned[p]} points in ${SKILLS[p]}, and more than $MOST_IN_ONE can't be put into one skill") }
+        if points.assigned[p] < 0 { out.push("${SKILLS[p]} is set to ${points.ends[p]}, less than the gear alone gives") }
+        if points.lacks.assigned[p] > 0 { out.push("${points.lacks.assigned[p]} more points in ${SKILLS[p]} are needed to wear everything than the link sets") }
+    }
+    if !out.is_empty() { out[out.len() - 1].push(saving_tome(w, books)) }
+    out
+}
+
+priv fn aspect_problems(w: Whole) -> Vec<str> {
+    let out: Vec<str> = []
+    let mythics: Vec<str> = []
+    let seen: Vec<u64> = []
+    for a in w.build.aspects {
+        let .Some(pair) = a else { continue }
+        let .Some(at) = w.aspects.find_index({ k => k.id == pair.0 }) else { out.push("An aspect in it does not exist for this class"); continue }
+        let known: view Aspect = w.aspects[at]
+        if seen.contains(pair.0) { out.push("The aspect ${known.name} is in it twice") }
+        if pair.1 > known.tiers.len() { out.push("The aspect ${known.name} has only ${known.tiers.len()} tiers, not ${pair.1}") }
+        if known.tier == "Mythic" && !seen.contains(pair.0) { mythics.push(known.name.clone()) }
+        seen.push(pair.0)
+    }
+    if mythics.len() > 1 { out.push("${joined(mythics)} are mythic aspects, only one can be used") }
+    out
+}
+
+priv fn school_of(n: Node) -> str {
+    if n.req_archetype is .Some(own) && own != "" { return own.clone() }
+    if n.archetype is .Some(own) { own.clone() } else { "" }
+}
+
+pub fn held_up(n: Node, nodes: Vec<Node>, reached: Vec<u64>, schools: Map<str, u64>) -> Option<str> {
+    if n.parents.is_empty() { return .None }
+    if !n.dependencies.all({ id => reached.contains(id) }) { return .Some("needs ${joined([k.display_name.clone() for k in nodes if k.cost > 0 && n.dependencies.contains(k.id) && !reached.contains(k.id)])}") }
+    if n.blockers.any({ id => reached.contains(id) }) { return .Some("is blocked by ${joined([k.display_name.clone() for k in nodes if k.cost > 0 && n.blockers.contains(k.id) && reached.contains(k.id)])}") }
+    if !n.parents.any({ p => reached.contains(p) }) { return .Some("is not connected") }
+    let have = if n.archetype_req == 0 { 0 } else { schools.get_cloned(school_of(n)) ?? 0 }
+    if have < n.archetype_req { return .Some("needs ${n.archetype_req} abilities of ${school_of(n)} before it, not $have") }
+    .None
+}
+
+priv fn tree_problems(w: Whole) -> Vec<str> {
+    let out: Vec<str> = []
+    let on = [n for n in 0..w.nodes.len() if w.nodes[n].cost > 0 && !w.extras.contains(n) && w.on.contains(w.nodes[n].id)]
+    let (reached, spent) = reach(w.nodes, on)
+    let ids = [w.nodes[n].id for n in reached]
+    let schools: Map<str, u64> = Map.new()
+    for n in reached { if w.nodes[n].archetype is .Some(school) { schools.insert(school.clone(), (schools.get_cloned(school) ?? 0) + 1) } }
+    for n in on { if !reached.contains(n) && held_up(w.nodes[n], w.nodes, ids, schools) is .Some(why) { out.push("The ability ${w.nodes[n].display_name} $why") } }
+    let room = tree_room(w.build.level)
+    if spent > room { out.push("Its ability tree costs $spent points, and level ${w.build.level} has $room") }
+    out
+}
+
+pub fn rule_problems(w: Whole, sets: Vec<SetOf>, sizes: Sizes) -> Vec<str> {
+    let out = w.lost.clone()
+    let level = w.build.level
+    if level == 0 || level > sizes.max_level { out.push("There is no level $level, the highest is ${sizes.max_level}") }
+    if w.build.pieces[WEAPON] is .Nothing { out.push("A weapon is missing, and WynnBuilder can't open a link without one") }
+    let class = ""
+    for g in w.worn { if g.slot == WEAPON { class = class_for(g.gear.kind) } }
+    for g in w.worn {
+        if misfit(g.gear, g.slot, level, class) is .Some(why) && !out.contains(why) { out.push(why) }
+        if powder_problem(g.gear, w.build.powders[g.slot], sizes.powder_tiers) is .Some(why) { out.push(why) }
+    }
+    for t in w.tomes {
+        if t.0 >= TOMES.len() || t.1.kind != TOMES[t.0] { out.push("${t.1.name} is in the wrong tome slot") }
+        if t.1.level > level { out.push("${t.1.name} needs level ${t.1.level}, and the build is for level $level") }
+    }
+    out.append_move(crowds([g.gear.clone() for g in w.worn], sets))
+    if class != "" {
+        out.append_move(aspect_problems(w))
+        out.append_move(tree_problems(w))
+    }
+    out
+}
+
+pub fn problems(w: Whole, sets: Vec<SetOf>, books: Vec<Gear>, sizes: Sizes) -> Vec<str> {
+    let out = rule_problems(w, sets, sizes)
+    if !w.has_custom { out.append_move(point_problems(w, sets, books)) }
+    out
+}
+
+pub fn verdict(problems: Vec<str>, unsure: Vec<str>) -> str {
+    if !problems.is_empty() { return "NOT LEGAL, it can't be worn like this:\n${std.text.join(["- $p" for p in problems], "\n")}" }
+    if !unsure.is_empty() { return "NOT CERTAIN that it is legal, because this can't be checked: ${joined(unsure)}. The rest breaks no rule." }
+    "LEGAL: it can be worn. Level, class, sets, skill points, powders, tomes, aspects and abilities break no rule of WynnBuilder."
+}
