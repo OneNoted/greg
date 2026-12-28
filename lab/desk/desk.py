@@ -1,0 +1,286 @@
+import base64
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+
+DESK = pathlib.Path(__file__).parent
+HOME = {'HOME': '/root', 'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1', 'MPLCONFIGDIR': '/desk/matplotlib', 'TYPST_PACKAGE_CACHE_PATH': '/desk/packages', 'PLAYWRIGHT_BROWSERS_PATH': '/desk/browser'}
+os.environ.update(HOME)
+WORK = pathlib.Path('/work')
+OUT = pathlib.Path('/tmp/out')
+OWN = {pathlib.Path('/tmp', name) for name in ('code.py', 'said', 'job.json', 'look.png')}
+SCRAPS = {'partial_movie_files', 'Tex', 'texts', '__pycache__'}
+PICTURES = {'.png', '.jpg', '.jpeg', '.gif', '.webp'}
+ALLOWED = PICTURES | {'.mp4', '.webm', '.mp3', '.wav', '.ogg', '.pdf', '.svg', '.csv', '.txt', '.md', '.json', '.html', '.py', '.tex', '.typ', '.lean', '.pgn'}
+MOST_FILES = 8
+MOST_CARDS = 8
+MOST_PICTURE = 2_500_000
+MOST_BYTES = 8_000_000
+MOST_LOOKS = 2
+TALL = 1.08
+MOST_SAID = 12_000
+PATIENCE = {'python': 90, 'typst': 20, 'latex': 40, 'html': 100}
+PACKAGES = {folder.name: next(folder.iterdir()).name for folder in pathlib.Path(os.environ['TYPST_PACKAGE_CACHE_PATH'], 'preview').iterdir()}
+
+
+class Wrong(Exception):
+    pass
+
+
+def run(command, patience, where=WORK, stdin=None):
+    with open('/tmp/said', 'w+b') as said:
+        process = subprocess.Popen(command, cwd=where, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            process.communicate(stdin, patience)
+            code = process.returncode
+        except subprocess.TimeoutExpired:
+            code = None
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        size = said.seek(0, 2)
+        said.seek(0)
+        text = said.read(MOST_SAID).decode(errors='replace')
+    return code, text + (f'\n(cut, {size} bytes in all)' if size > MOST_SAID else '')
+
+
+def seen():
+    places = [WORK, *(place for place in map(pathlib.Path, ['/tmp', '/mnt/data', '/home', '/root']) if place.exists())]
+    return {path: path.stat().st_mtime_ns for place in places for path in place.rglob('*') if path.is_file() and not any(part.startswith('.') or part in SCRAPS for part in path.parts) and path not in OWN and OUT not in path.parents}
+
+
+def smaller(path):
+    from PIL import Image
+    small = pathlib.Path('/tmp', path.stem + '.jpg')
+    with Image.open(path) as picture:
+        picture.thumbnail((1800, 1800))
+        picture.convert('RGB').save(small, quality=85)
+    return small
+
+
+def plain(name):
+    return re.sub(r'[^A-Za-z0-9._-]+', '-', name)[-60:]
+
+
+def packed(path):
+    if path.suffix.lower() == '.svg':
+        drawn = pathlib.Path('/tmp', path.stem + '.png')
+        code, said = run(['rsvg-convert', '--width', '1200', '--keep-aspect-ratio', '--output', str(drawn), str(path)], 15)
+        if code:
+            raise Wrong(f'{path.name} is no good SVG: {said[:300]}')
+        path = drawn
+    if path.stat().st_size > MOST_PICTURE and path.suffix.lower() in {'.png', '.jpg', '.jpeg', '.webp'}:
+        path = smaller(path)
+    if path.stat().st_size > MOST_BYTES:
+        raise Wrong(f'{path.name} is too big to send, {MOST_BYTES // 1_000_000} MB is the most')
+    return {'name': plain(path.name), 'body': base64.b64encode(path.read_bytes()).decode()}
+
+
+def looks(paths):
+    from PIL import Image
+    seen_so = []
+    for path in [path for path in paths if path.suffix.lower() in PICTURES][:MOST_LOOKS]:
+        with Image.open(path) as picture:
+            picture.seek(getattr(picture, 'n_frames', 1) // 2)
+            whole = picture.convert('RGB')
+            whole.thumbnail((1000, 1000))
+            whole.save('/tmp/look.png')
+        seen_so.append(base64.b64encode(pathlib.Path('/tmp/look.png').read_bytes()).decode())
+    return seen_so
+
+
+def views(paths):
+    from PIL import Image
+    out = []
+    for path in paths:
+        small = pathlib.Path('/tmp/look.png')
+        with Image.open(path) as picture:
+            whole = picture.convert('RGB')
+            whole.thumbnail((1100, 1500))
+            whole.save(small, 'JPEG', quality=88)
+        out.append(base64.b64encode(small.read_bytes()).decode())
+    return out
+
+
+def python(job):
+    before = seen()
+    pathlib.Path('/tmp/code.py').write_text(job['text'])
+    code, said = run([sys.executable, str(DESK / 'run.py')], PATIENCE['python'])
+    if code is None:
+        said += f'\nStopped after {PATIENCE["python"]} seconds.'
+    new = sorted((path for path, at in seen().items() if before.get(path) != at), key=lambda path: path.stat().st_mtime_ns)
+    files, kept = [], []
+    for path in new:
+        if path.suffix.lower() not in ALLOWED or not path.stat().st_size:
+            continue
+        if len(files) == MOST_FILES:
+            said += f'\nOnly the first {MOST_FILES} files are kept.'
+            break
+        try:
+            files.append(packed(path))
+            kept.append(path)
+            if WORK not in path.parents:
+                shutil.copy(path, WORK / path.name)
+        except Wrong as wrong:
+            said += f'\n{wrong}'
+    return {'failed': code != 0, 'said': said.strip(), 'files': files, 'looks': looks(path for path in kept if path.suffix.lower() != '.svg')}
+
+
+def prose(text):
+    text = re.sub(r'^\*\*([^*\n]+?):?\*\*:?[ \t]*$', r'### \1', text, flags=re.M)
+    return re.sub(r'(?<!\$)\$[^$\n]+\$(?!\$)', lambda found: found[0].replace('\\dfrac', '\\frac').replace('\\displaystyle', ''), text)
+
+
+def divided(source):
+    whole = re.compile(r'/\s*((?:arc)?(?:sin|cos|tan|cot|sec|csc)h?|ln|log|exp)((?:\^\w+)?)\s+([A-Za-z]+(?:_(?:\w+|\([^()]*\)))?)')
+    return re.sub(r'(?<!\\)\$[^$]+\$', lambda found: whole.sub(r'/ (\1\2 \3)', found[0]), source)
+
+
+def quoted_formulas(source):
+    return re.sub(r'\b(mitex|mi|mimath)\("((?:[^"\\]|\\.)*)"', lambda found: f'{found[1]}(`{found[2].replace(chr(92) * 2, chr(92))}`', source)
+
+
+def without_page(source):
+    at = source.find('#set page(')
+    if at < 0:
+        return source
+    depth, end = 0, at + len('#set page')
+    for end in range(end, len(source)):
+        depth += {'(': 1, ')': -1}.get(source[end], 0)
+        if not depth:
+            break
+    return source if 'auto' in source[at:end] else source[:at] + source[end + 1:]
+
+
+def formulas(text):
+    text = re.sub(r'\\\[(.+?)\\\]', r'$$\1$$', text, flags=re.S)
+    text = re.sub(r'\\\((.+?)\\\)', r'$\1$', text, flags=re.S)
+    parts = re.split(r'(```.*?```|\$\$.*?\$\$)', text, flags=re.S)
+    bare = re.compile(r'\\begin\{(equation|align|alignat|gather|multline|eqnarray)(\*?)\}.*?\\end\{\1\2\}', re.S)
+    parts[::2] = [prose(bare.sub(lambda found: f'\n$$\n{found[0]}\n$$\n', part)) for part in parts[::2]]
+    return ''.join(parts)
+
+
+def typst(source, out, *more):
+    main = WORK / '.page.typ'
+    main.write_text(source)
+    code, said = run(['typst', 'compile', '--root', str(WORK), *more, str(main), str(out)], PATIENCE['typst'])
+    main.unlink()
+    if code is None:
+        raise Wrong('It took too long')
+    if code:
+        offset = (DESK / 'page.typ').read_text().count('\n')
+        told = re.sub(r'\.page\.typ:(\d+)', lambda at: f'line {max(1, int(at[1]) - offset)}', said)
+        raise Wrong('\n'.join(line for line in told.splitlines() if 'warning' not in line)[:2_500])
+
+
+def trimmed(path, paper=None):
+    from PIL import Image, ImageChops
+    with Image.open(path) as whole:
+        whole = whole.convert('RGB')
+        empty = Image.new('RGB', whole.size, paper or whole.getpixel((0, 0)))
+        box = ImageChops.difference(whole, empty).getbbox()
+        if not box:
+            path.unlink()
+            return
+        edge = 42
+        if paper:
+            whole = whole.crop((0, 0, whole.width, min(whole.height, box[3] + edge)))
+        else:
+            whole = whole.crop((max(0, box[0] - edge), max(0, box[1] - edge), min(whole.width, box[2] + edge), min(whole.height, box[3] + edge)))
+        whole.save(path, optimize=True)
+
+
+def latex(source):
+    if '\\documentclass' not in source:
+        source = '\\documentclass[11pt]{article}\n\\usepackage[margin=22mm]{geometry}\n\\usepackage{amsmath,amssymb,amsthm,mathtools,siunitx,tikz,pgfplots,booktabs,graphicx}\n\\pgfplotsset{compat=newest}\n\\pagestyle{empty}\n\\begin{document}\n' + source + '\n\\end{document}\n'
+    (OUT / 'page.tex').write_text(source)
+    command = ['pdflatex' if not re.search(r'fontspec|unicode-math|luacode', source) else 'lualatex', '-interaction=nonstopmode', '-halt-on-error', '-no-shell-escape', '-output-directory', str(OUT), str(OUT / 'page.tex')]
+    for again in range(2 if re.search(r'\\(ref|eqref|cite|tableofcontents)|remember picture', source) else 1):
+        code, said = run(command, PATIENCE['latex'])
+        if code is None:
+            raise Wrong('It took too long')
+        if code:
+            log = (OUT / 'page.log').read_text(errors='replace') if (OUT / 'page.log').exists() else said
+            at = re.search(r'^!', log, re.M)
+            raise Wrong(log[at.start() if at else -1_500:][:1_500])
+    run(['pdftoppm', '-png', '-r', '180', '-l', str(MOST_CARDS), str(OUT / 'page.pdf'), str(OUT / 'card')], 20)
+    for card in OUT.glob('card*.png'):
+        trimmed(card)
+
+
+def html(job):
+    pathlib.Path('/tmp/job.json').write_text(json.dumps(job))
+    code, said = run([sys.executable, str(DESK / 'browse.py')], PATIENCE['html'])
+    card = next(OUT.glob('card-1.*'), None)
+    if code is None or not card:
+        raise Wrong('It took too long' if code is None else said[-1_500:])
+    if card.suffix == '.png':
+        from PIL import Image
+        with Image.open(card) as picture:
+            wide, high = picture.size
+        if high > wide * TALL:
+            raise Wrong(f'It came out {800} wide and {800 * high // wide} high, and the chat shrinks something so tall until nobody can read it. Make it 800 x 500, or 800 x 800 at most. Text and formulas to read belong on a markdown page')
+    look = OUT / 'look.png'
+    return {'failed': False, 'said': '\n'.join(json.loads(said.strip().splitlines()[-1])), 'cards': [packed(card)], 'files': [], 'pages': 1, 'used': named(job['text']), 'looks': looks([look if look.exists() else card])}
+
+
+def named(text):
+    return [plain(pathlib.Path(found).with_suffix('.png').name if found.endswith('.svg') else pathlib.Path(found).name) for found in re.findall(r'[\w./-]+\.(?:png|jpe?g|gif|svg|webp)', text)]
+
+
+def page(job):
+    shutil.rmtree(OUT, ignore_errors=True)
+    OUT.mkdir()
+    if job.get('kind') == 'html':
+        return html(job)
+    text, kind, title = job['text'], job.get('kind') or 'markdown', job.get('title') or ''
+    head = (DESK / 'page.typ').read_text()
+    if kind == 'latex':
+        latex(text)
+    else:
+        if kind == 'typst':
+            text = re.sub(r'@preview/([a-z0-9-]+):[\d.]+', lambda found: f'@preview/{found[1]}:{PACKAGES.get(found[1], "0.0.0")}', text)
+            text, start = divided(quoted_formulas(text)), f'#show: sheet.with(title: {json.dumps(title, ensure_ascii=False)})\n'
+            chat = without_page(text)
+            own = '#set page' in chat
+            source = f'{head}{"" if own else start}{chat}'
+            paper = f'{head}{text}' if '#set page' in text else source
+        else:
+            (WORK / '.page.md').write_text(formulas(text))
+            source = f'{head}#sheet(title: {json.dumps(title, ensure_ascii=False)}, markdown(read(".page.md")))\n'
+            own, paper = False, source
+        typst(source, OUT / 'card-{0p}.png', '--input', 'card=1', '--ppi', '216', '--pages', f'1-{MOST_CARDS}')
+        typst(paper, OUT / 'page.pdf')
+        for card in OUT.glob('card*.png'):
+            trimmed(card, None if own else (255, 255, 255))
+    cards = sorted(OUT.glob('card*.png'))
+    if not cards:
+        raise Wrong('The page is empty')
+    name = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:40] or 'page'
+    (OUT / 'page.pdf').rename(OUT / f'{name}.pdf')
+    pages = int(re.search(r'Pages:\s+(\d+)', run(['pdfinfo', str(OUT / f'{name}.pdf')], 10)[1])[1])
+    used = named(job['text'])
+    return {'failed': False, 'said': '', 'cards': [packed(card) for card in cards], 'files': [packed(OUT / f'{name}.pdf')], 'pages': pages, 'used': used, 'looks': [] if kind == 'markdown' else looks(cards), 'views': views(cards)}
+
+
+def main():
+    WORK.mkdir(exist_ok=True)
+    job = json.load(sys.stdin)
+    for file in job.pop('inputs', []):
+        (WORK / plain(file['name'])).write_bytes(base64.b64decode(file['body']))
+    try:
+        answer = {'python': python, 'page': page}[job['do']](job)
+    except Wrong as wrong:
+        answer = {'failed': True, 'said': str(wrong)}
+    json.dump(answer, sys.stdout)
+
+
+main()

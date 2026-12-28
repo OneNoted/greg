@@ -35,6 +35,7 @@ run_gate() {
   bunx wrangler deploy --config gate/wrangler.toml --secrets-file "$secrets" --durable-objects-code-update-mode immediate || { rm -f "$secrets"; return 1; }
   rm -f "$secrets"
 }
+run_lab() { lab/ship.sh; }
 run_commands() { scripts/discord.sh; }
 
 changed() { [[ $(cat "${@:2}" | sha1sum) != "$(cat ".logs/$1.sha" 2> /dev/null)" ]]; }
@@ -43,6 +44,10 @@ done_with() { cat "${@:2}" | sha1sum > ".logs/$1.sha"; }
 together check build checks
 together town
 if [[ ${1:-} == --dry ]]; then exit; fi
+if changed lab $(git ls-files -co --exclude-standard lab); then
+  together lab
+  done_with lab $(git ls-files -co --exclude-standard lab)
+fi
 together deploy
 if changed gate gate/*; then
   together gate

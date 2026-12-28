@@ -1,0 +1,1 @@
+{ "private": true, "dependencies": { "three": "0.187.0", "d3": "7.9.2", "chart.js": "4.6.3", "mermaid": "12.4.1", "katex": "0.19.1", "p5": "2.4.0", "roughjs": "4.6.6", "gsap": "3.15.1" } }
