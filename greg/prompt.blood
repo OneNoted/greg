@@ -107,7 +107,7 @@ pub fn lines(messages: Vec<Quoted>, me: str, most: u64) -> (str, u64) {
     (std.text.join(kept, "\n"), shown)
 }
 
-pub struct Scene { pub season: str, pub place: Place, pub m: Message, pub question: str, pub me: str, pub recent: Vec<Quoted>, pub own: Vec<Fact>, pub shared: Vec<Fact>, pub powers: u64, pub others: Vec<Guild>, pub soul: str, pub unpinged: Vec<str>, pub games: Vec<Player>, pub has_ranks: bool, pub about: Option<Quoted>, pub above: Vec<Quoted>, pub work: Vec<Work>, pub past: Vec<Talk> }
+pub struct Scene { pub reminder: str, pub season: str, pub place: Place, pub m: Message, pub question: str, pub me: str, pub recent: Vec<Quoted>, pub own: Vec<Fact>, pub shared: Vec<Fact>, pub powers: u64, pub others: Vec<Guild>, pub soul: str, pub unpinged: Vec<str>, pub games: Vec<Player>, pub has_ranks: bool, pub about: Option<Quoted>, pub above: Vec<Quoted>, pub work: Vec<Work>, pub past: Vec<Talk> }
 
 priv const MOST_CHAT: u64 = 16_000
 priv const LONGEST_LINE: u64 = 500
@@ -217,6 +217,7 @@ pub fn opening(s: Scene) -> str {
     if s.m.referenced_message is .Some(quoted) { out.push("<replied_to>\n${chat_line(quoted, [], s.me, LONGEST_CARD)}\n</replied_to>\n") }
     out.push("<asker>${quiet(s.m.speaker())} (@${s.m.author.username}, id ${s.m.author.id})${if mods.is_empty() { "" } else { ", may ${std.text.join(mods, ", ")}" }}</asker>\n")
     if s.recent.any({ q => q.author.id == s.me }) { out.push(OVER) }
+    out.push(s.reminder)
     let after: str = if s.m.referenced_message is .None && !s.recent.is_empty() && s.recent[0].author.id != s.me { "(right after ${called(s.recent[0].author, s.me)} said: ${clipped(readable(s.recent[0].content, s.recent[0].mentions, s.me), LONGEST_LINE)}${told(s.recent[0], LONGEST_LINE)})\n" } else { "" }
     out.push("<request>\n${quiet(after)}${quiet("${clipped(readable(s.question, s.m.mentions, s.me), 4_000)}${extras(s.m.attachments, s.m.embeds, LONGEST_CARD)}")}\n</request>")
     out

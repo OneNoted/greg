@@ -124,7 +124,7 @@ pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> ne
     let games = players_of([u.id.clone() for u in people if u.id == who.id || nicks.any({ n => n.id == u.id })], server)?
     let has_ranks = ranks_for(server)? != ""
     let about_here = about_server(p.server, p.here, who.id)?
-    let scene = Scene { season: running_season()?, has_ranks, work, past, games, about, above, place: p, m: heard, question, me: me.clone(), recent, others, unpinged: [u.id.clone() for u in people if wants_no_pings(u.id)?], soul: soul_of(who.id)?, own: facts_about(server, who.id, open, 12)?, shared: facts_about(server, EVERYONE, open, 12)?, powers }
+    let scene = Scene { reminder: reminder(s.persona), season: running_season()?, has_ranks, work, past, games, about, above, place: p, m: heard, question, me: me.clone(), recent, others, unpinged: [u.id.clone() for u in people if wants_no_pings(u.id)?], soul: soul_of(who.id)?, own: facts_about(server, who.id, open, 12)?, shared: facts_about(server, EVERYONE, open, 12)?, powers }
     let seen = pictures(scene.m, scene.about, scene.recent, me)
     .Some(Start { pictures: seen, message: m.id.clone(), model, user: who.id.clone(), instructions: "$INSTRUCTIONS\n\n$SLANG\n\n$WYNNCRAFT${voice(s.persona)}", about_here, opening: opening(scene), tools: tools(s, allowed, SEND | SEND_POLLS | (if allowed.moderation { powers } else { 0 })), turns: s.turns, scripts: allowed.scripts, context: s.context * 1_000, output: ANSWER_TOKENS, thinking: s.thinking.clone() })
 }

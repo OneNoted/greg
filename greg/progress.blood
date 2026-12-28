@@ -72,8 +72,10 @@ priv struct Drafted { id: str }
 
 pub fn show_work(w: Working) needs { Store, World } fails { Broken } {
     let j = job(w.message) catch { Trouble { .. } => return, Broken { why } => fail Broken { why } }
+    let hides_thoughts = is_an_act(settings()?.persona)
     let lines: Vec<str> = []
     for s in w.steps {
+        if hides_thoughts && s.thought != "" { continue }
         let said = told_step(s)
         if said != "" && !lines.contains(said) { lines.push(said) }
     }

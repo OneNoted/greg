@@ -80,6 +80,7 @@ priv fn money(what: str, spent: u64, most: u64) -> str { "${bar(spent, most)} **
 priv fn voices(now: str) -> Vec<Pick> {
     let all: Vec<Pick> = [
         Pick { value: "greg", label: "Greg", about: "A normal, funny person", chosen: now == "greg" },
+        Pick { value: "tremendous", label: "Tremendous", about: "Random CAPITALS, nicknames, never wrong. BEAUTIFUL!", chosen: now == "tremendous" },
         Pick { value: "santa", label: "Santa", about: "HO HO HO, and you are on the naughty list", chosen: now == "santa" },
         Pick { value: "plain", label: "Plain", about: "No act, just answers", chosen: now == "plain" },
     ]
