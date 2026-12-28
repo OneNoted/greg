@@ -654,6 +654,41 @@ test('he can react, with words or without', async () => {
   assert.deepEqual(town.posts().map(({ content }) => content), ['that was <:sonion:700000000000000001> wild', 'done.'])
 })
 
+test('words behind a reaction are said', async () => {
+  const reacted = () => town.did('PUT', /reactions/).map(({ path }) => decodeURIComponent(path.split('/').at(-2)))
+  town.script.push('REACT 🫡 not promising that\nask away', 'REACT 👍 <@' + EVE + '> it is done')
+  town.ask(ADA, 'be quiet forever')
+  assert.equal((await answered(0)).content, 'not promising that\nask away')
+  town.ask(ADA, 'tell eve')
+  assert.equal((await answered(1)).content, `<@${EVE}> it is done`)
+  assert.deepEqual(reacted(), ['🫡', '👍'])
+})
+
+test('his own old emojis are hidden from him, and long pauses are marked', async () => {
+  const at = hours => String((BigInt(Date.now() - 1_420_070_400_000 - hours * 3_600_000) << 22n) + 7n)
+  town.messages[GENERAL] = []
+  const first = town.message(EVE, 'the horse 🐴 is back', { at: at(80) })
+  town.look(first.id, { reactions: [{ count: 1, me: true, emoji: { id: null, name: '🐴' } }] })
+  town.script.push('he is. 🐴 <:sonion:700000000000000001> neigh', '🐴', 'ok.', 'fine.')
+  town.ask(ADA, 'is he', { at: at(5) })
+  await answered(0)
+  assert.doesNotMatch(seen(), /goes on by itself/)
+  town.ask(BEN, 'and now', { at: at(4.9) })
+  await answered(1)
+  const mine = town.messages[GENERAL].find(({ content }) => content?.startsWith('he is.'))
+  await town.until(() => town.messages[GENERAL][0].content === '🐴', 'his emoji')
+  town.messages[GENERAL][0].id = at(4.8)
+  town.ask(EVE, 'why', { at: at(0), replies: mine })
+  await answered(2)
+  const last = JSON.stringify(town.asked.at(-1).messages)
+  assert.match(last, /Eve: the horse 🐴 is back\\n\(3 days later\)\\nAda: @Greg is he/)
+  assert.match(last, /he is\. neigh/)
+  assert.match(last, /\(just an emoji\)/)
+  assert.match(last, /\(4 hours later\)\\n<\/chat>/)
+  assert.match(last, /<replied_to>\\nyou.*?he is\. 🐴 .*?<\/replied_to>/)
+  assert.match(last, /goes on by itself/)
+})
+
 test('he finds messages by other words, with the talk around them', async () => {
   town.message(MOD, 'who is hosting the raid night')
   town.message(EVE, 'i can organise it on Friday')

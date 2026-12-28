@@ -1,0 +1,27 @@
+namespace greg
+
+priv fn is_face(c: u32) -> bool {
+    c >= 0x1F000 && c <= 0x1FAFF || c >= 0x2600 && c <= 0x27BF || c >= 0x2B00 && c <= 0x2BFF || c >= 0x2300 && c <= 0x23FF || c >= 0xE0020 && c <= 0xE007F || c == 0xFE0F || c == 0x200D || c == 0x20E3
+}
+
+priv fn is_own_face(inside: str) -> bool {
+    let parts = inside.split(":")
+    parts.len() == 3 && (parts[0] == "" || parts[0] == "a") && parts[1] != "" && is_id(parts[2])
+}
+
+pub fn without_faces(said: str) -> str {
+    let plain: str = ""
+    for c in said.chars() { if !is_face(c) { plain.push_char(c) } }
+    let out: str = ""
+    let rest = plain
+    while (try rest.split_once("<")) is .Ok(cut) {
+        out.push(cut.before)
+        let tail = cut.after.clone()
+        if (try tail.split_once(">")) is .Ok(inside) && is_own_face(inside.before) { rest = inside.after.clone() } else {
+            out.push("<")
+            rest = tail
+        }
+    }
+    out.push(rest)
+    std.text.join(["$w" for w in out.split(" ") if w != ""], " ")
+}

@@ -177,14 +177,21 @@ priv fn with_faces(said: str, faces: Vec<Face>) -> str {
 
 pub fn without_lone_ping(said: str, asker: str) -> str { std.text.join(["$l" for l in said.split("\n") if l.trim() != "<@$asker>" && l.trim() != "<@!$asker>"], "\n").trim() }
 
+priv fn could_be_face(word: str) -> bool { word.starts_with(":") && word.ends_with(":") || word.starts_with("<:") || word.starts_with("<a:") || !std.text.is_ascii(word) && std.text.find_byte_from(word, 0, { c => std.text.is_ascii_alnum(c) }) is .None }
+
 pub fn first_reactions(answer: str) -> (str, Vec<str>) {
     let said = answer.trim()
     if said == "SILENT" { return ("", []) }
     if !said.starts_with("REACT ") { return (said, []) }
     let (line, rest): (str, str) = if (try said.split_once("\n")) is .Ok(cut) { (cut.before.clone(), cut.after.trim()) } else { (said.clone(), "") }
     let faces: Vec<str> = []
-    for word in line.replace("REACT", "").trim().split(" ") { if word != "" && word.len() <= 60 && faces.len() < MOST_REACTIONS_GIVEN { faces.push("$word") } }
-    (rest, faces)
+    let words = line["REACT ".len()..].trim().split(" ")
+    let said_too: Vec<str> = []
+    for word in words {
+        if word == "" { continue }
+        if said_too.is_empty() && word.len() <= 60 && (words.len() == 1 || could_be_face(word)) { if faces.len() < MOST_REACTIONS_GIVEN { faces.push("$word") } } else { said_too.push("$word") }
+    }
+    ("${std.text.join(said_too, " ")}\n$rest".trim(), faces)
 }
 
 priv fn reactions(said: str, j: Job) -> (str, Vec<str>) needs { World } {
