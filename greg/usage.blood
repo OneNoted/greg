@@ -14,12 +14,12 @@ priv fn in_cents_short(nano: u64) -> str { "$$${nano / (100 * CENT)}.${"0".repea
 priv struct Split { kind: str, cost: u64, tokens: Tokens, asks: u64 }
 
 priv fn spent_by_kind(since: u64) -> Vec<Split> needs { Store } fails { Broken } {
-    [Split { kind: r.text(0), cost: r.count(1), tokens: Tokens { fresh: r.count(2), written: r.count(3), cached: r.count(4), output: r.count(5) }, asks: r.count(6) } for r in Store.rows("SELECT kind, sum(spent.cost), sum(fresh), sum(written), sum(cached), sum(output), count(*) FROM spent JOIN asks USING (message) WHERE at >= ? GROUP BY kind ORDER BY 2 DESC", [int(since)])?]
+    [Split { kind: r.text(0), cost: r.count(1), tokens: Tokens { fresh: r.count(2), written: r.count(3), cached: r.count(4), output: r.count(5) }, asks: r.count(6) } for r in Store.rows("SELECT CASE WHEN kind LIKE 'exam%' THEN 'exam' ELSE kind END, sum(spent.cost), sum(fresh), sum(written), sum(cached), sum(output), count(*) FROM spent JOIN asks USING (message) WHERE at >= ? GROUP BY 1 ORDER BY 2 DESC", [int(since)])?]
 }
 
 priv fn tokens_told(t: Split) -> str {
     let read = t.tokens.fresh + t.tokens.written + t.tokens.cached
-    "**${if t.kind == "web" { "Web look-ups" } else { "Answers" }}** ${in_cents_short(t.cost)}\n${rounded(read)} tokens read: ${share(t.tokens.cached, read)}% from the cache, ${share(t.tokens.written, read)}% put into it, ${share(t.tokens.fresh, read)}% new\n${rounded(t.tokens.output)} tokens written, ${rounded(read / std.num.max(t.asks, 1))} read and ${rounded(t.tokens.output / std.num.max(t.asks, 1))} written per question"
+    "**${if t.kind == "web" { "Web look-ups" } else if t.kind == "exam" { "Checks of pages" } else { "Answers" }}** ${in_cents_short(t.cost)}\n${rounded(read)} tokens read: ${share(t.tokens.cached, read)}% from the cache, ${share(t.tokens.written, read)}% put into it, ${share(t.tokens.fresh, read)}% new\n${rounded(t.tokens.output)} tokens written, ${rounded(read / std.num.max(t.asks, 1))} read and ${rounded(t.tokens.output / std.num.max(t.asks, 1))} written per question"
 }
 
 priv fn spenders(column: str, since: u64, names: Map<str, str>) -> str needs { Store } fails { Broken } {

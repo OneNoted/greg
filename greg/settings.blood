@@ -110,7 +110,7 @@ pub fn change(name: str, value: str) -> Settings needs { Store } fails { Broken,
         "month_cents" => s.month_cents = between(value, 1, 100_000)?,
         "web" => s.web = between(value, 0, 30)?,
         "turns" => s.turns = between(value, 1, 50)?,
-        "context" => s.context = between(value, 12, 100)?,
+        "context" => s.context = between(value, 40, 100)?,
         "keep_days" => s.keep_days = between(value, 1, 60)?,
         _ => fail Unknown { why: "There is no setting `$name`." },
     }

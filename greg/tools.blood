@@ -5,6 +5,7 @@ pub const LIVE_MAP: str = "map.live"
 pub const APPROVAL_MS: u64 = 15 * MINUTE_MS
 priv const SEND_POLLS: u64 = 1 << 49
 pub const MOST_CHANNELS: u64 = 500
+priv const PEOPLE: str = "User ids whose avatars you want to use. They are then in the folder as ID.png"
 priv const MOST_TIME_OUT_MINUTES: u64 = 40_320
 
 @derive(Eq, Show, std.Json)
@@ -72,6 +73,8 @@ pub struct Input {
     pub kind: Option<str> = .None
     pub title: Option<str> = .None
     pub columns: Vec<str> = []
+    pub seconds: Option<f64> = .None
+    pub people: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -134,7 +137,10 @@ pub fn tools(s: Settings, allowed: Allowed, powers: u64) -> Vec<Tool> {
         tool("territory", "The Sequoia map right now. For a territory: owner, conns, externals, what it makes, treasury, defence and how strong an HQ there would be. For a guild: all its land and its best HQ spots. The past is in captures", [need("name", "string", "Name of a territory, short forms such as cath harbour are fine, or the name or prefix of a guild"), picture()]),
         tool("show_map", "Attach a picture of the live territory map to your answer, when somebody wants to see the map", []),
         tool("draw_chart", "Draw numbers that you got from somewhere else than stats, season, captures and territory, such as counts from search_messages. Those four draw their own picture with chart", [need("title", "string", "A short title that says what it shows"), need("kind", "string", "bars for a ranking, columns for days or months, line for a development"), need("rows", "list", "One name: number for each, such as Ada: 12, or name: 3, 5 with several columns"), may("columns", "list", "Names of the columns, if there are several"), may("text", "string", "A line under the title, such as the period")]),
+        tool("show_page", "Put something typeset or designed under your answer, as a picture in the chat. markdown is for everything to read: formulas, explanations, derivations, proofs, worked answers, notes. It looks like a plain academic paper, is set with Typst and also gives a PDF, so take it as well when they ask for a PDF or for Typst. html is for everything to look at, drawn by a real browser: posters, cards, infographics, timelines, tier lists, mock-ups, diagrams in SVG, generative art, 3D with three.js, and with seconds an animation. Never for formulas or something to learn, because it can't set them. latex and typst only compile source that somebody gives you or asks to see, and TikZ drawings: you make mistakes in them, so everything else is markdown, also when they say Typst, LaTeX or PDF", [need("text", "string", "The source. Markdown: ## headings, **bold**, lists, tables, ``` code, formulas in LaTeX as $$inline$$ and $$$$display$$$$, ![](plot.png) for a picture that run_code made, 150 to 350 words are right for most. HTML: a whole page, 800 px wide and at most as high as wide, best 800 x 500, with its own CSS and scripts. three, d3, chart.js, p5, gsap, mermaid, katex, roughjs and Tailwind load from their usual CDN addresses, nothing else from the internet does. These fonts are there: Inter, Space Grotesk, Outfit, Montserrat, Poppins, Oswald, Anton, Bebas Neue, Archivo Black, Syne, Orbitron, Playfair Display, DM Serif Display, Instrument Serif, Cinzel, UnifrakturMaguntia, Caveat, Pacifico, Lobster, Fredoka, Bangers, Creepster, Press Start 2P, VT323, Silkscreen, JetBrains Mono"), may("title", "string", "A short title for markdown. Don't repeat it as a heading"), may("kind", "string", "markdown if left out, or html. latex or typst only for given source"), may("seconds", "number", "Only for html that moves: films the page for so long, up to 8, as a GIF. Make it loop"), may("people", "list", "$PEOPLE")]),
+        tool("run_code", "Run a program in a machine of your own, which has no internet and is thrown away after your answer. Use it to calculate, solve, simulate, plot, change pictures and check instead of guessing. python has numpy, scipy, sympy, pandas, matplotlib, networkx, pillow, opencv, manim for animated maths, ffmpeg, and chess with the engine stockfish and every opening by name in /desk/openings.tsv (eco, name, pgn). print what you want to know. Every file it saves is attached to your answer: plots, GIFs, videos, sound, tables. For light, take the ready drawings that are always right: from rays import layers, lens. layers(file=\"rays.png\", angle=40, film=1.33, above=1.0, below=1.0, names=(\"air\", \"film\", \"air\"), beams=(\"X\", \"Y\", \"Z\"), foot=False) draws one beam that splits at a thin film: in to A, X reflected there, down to B, up to C and out as Y, Z through the bottom, with the angles, the thickness t and the half-wave flips. foot=True adds D, the foot of the perpendicular from C on X, for path differences. lens(file=\"lens.png\", f=10, u=25, h=4) draws the three rays of a lens, f < 0 for a diverging one. Both return the numbers. matplotlib is set up like a textbook, black on white and with the right size, so leave figsize, dpi, fonts, colours and background alone. Files from the request and from the message it replies to are in the folder, under their names. lean checks a proof in Lean 4 with the usual parts of Mathlib, which are already imported", [need("text", "string", "The whole program"), may("kind", "string", "python if left out, or lean"), may("people", "list", "$PEOPLE")]),
         asking("teach_server", "Save or replace a page of what you know about this server, for everybody here: how its ranks work, its rules, who does what. Only when somebody asks you to learn something longer about the server. They need to manage the server", [need("name", "string", "Short name of the page, such as Ranks"), need("text", "string", "The page itself, or a link to a Discord post, thread or channel, which is then kept up to date. Empty removes the page")]),
+        asking("set_rule", "Keep a rule for how you behave in this server, for everybody and from now on, or drop one of <rules>. Works only for people who run you, and only for something lasting that they ask for in so many words", [may("text", "string", "The rule as one short sentence, such as: Never ping Ada"), may("number", "integer", "Instead of a text: the number of the rule to drop")]),
         tool("write_soul", "Rewrite the asker's SOUL.md: how they want you to talk to them from now on, in every server. Only when they ask for it. A tone or small habits, never a line that has to be in every message, never several characters, never words for real people, and never how to treat others. An empty text goes back to normal", [need("text", "string", "The voice in up to 400 characters, such as: a tired pirate who hates mornings")]),
         tool("attach_file", "Attach a text file to your answer, for code or anything long", [need("name", "string", "File name such as notes.md"), need("text", "string", "The whole content")]),
     ]
@@ -177,6 +183,7 @@ pub fn act(message: str, call: str, task: u64, name: str, arguments: str, now: u
         let given = std.json.decode<Input>(arguments) catch { std.json.Bad { .. } => Input {} }
         let j = job(message) catch { Trouble { .. } => return outcome, Broken { why } => fail Broken { why } }
         keep_step(j, name, arguments, given, found, now)?
+        keep_source(j, name, given)?
     }
     outcome
 }
@@ -203,7 +210,10 @@ priv fn acted(message: str, call: str, task: u64, name: str, arguments: str, now
             "territory" => return .Said(reported(j, given, territory(given, now)?)?),
             "show_map" => return .Said(show_map(j)?),
             "draw_chart" => return .Said(draw_chart(j, given)?),
+            "show_page" => return .Said(show_page(j, given, now)?),
+            "run_code" => return .Said(run_code(j, given)?),
             "teach_server" => may_teach(j)?,
+            "set_rule" => if !is_admin(j.asked.user)? { fail Trouble { why: "Only people who run me set rules for me" } },
             "write_soul" => return .Said(reborn(j, s, given, now)?),
             "attach_file" => return .Said(attached(j, given)?),
             _ => {},
@@ -424,6 +434,18 @@ priv fn taught(j: Job, given: Input, now: u64) -> str needs { Store, World } fai
     "Saved as the page $name. Everybody here gets answers from it."
 }
 
+priv fn carried_out(j: Job, tool: str, given: Input, now: u64) -> str needs { Store, World } fails { Broken, Trouble } { if tool == "set_rule" { ruled(j, given, now)? } else { taught(j, given, now)? } }
+
+priv fn ruled(j: Job, given: Input, now: u64) -> str needs { Store } fails { Broken, Trouble } {
+    if !is_admin(j.asked.user)? { fail Trouble { why: "Only people who run me set rules for me" } }
+    if given.number is .Some(n) {
+        drop_rule(j.asked.server, n)?
+        return "The rule is gone."
+    }
+    keep_rule(j.asked.server, given.text ?? "", j.asked.user, now)?
+    "It holds for everybody here from now on. They see and drop it in /greg."
+}
+
 priv fn reborn(j: Job, s: Settings, given: Input, now: u64) -> str needs { Store, World } fails { Broken, Trouble } {
     let soul = clipped((given.text ?? "").trim(), 400)
     if soul != "" {
@@ -442,7 +464,7 @@ priv fn attached(j: Job, given: Input) -> str needs { Store } fails { Broken, Tr
     let name = said_of(given.name, "name", 60)?
     let is_plain = !std.bytes.of_str(name).any({ c => !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' })
     if !is_plain || !name.contains(".") { fail Trouble { why: "The file name may have letters, digits, dots, dashes, and needs an ending such as .md" } }
-    if name.ends_with(DRAWN) || name == LIVE_MAP { fail Trouble { why: "Give the file another ending" } }
+    if name.ends_with(DRAWN) || name.ends_with(MADE) || name == LIVE_MAP { fail Trouble { why: "Give the file another ending" } }
     if number("SELECT count(*) FROM files WHERE message = ?", [text(j.asked.message)])? >= MOST_FILES { fail Trouble { why: "$MOST_FILES files are the most for one answer" } }
     run("INSERT OR REPLACE INTO files (message, name, body) VALUES (?, ?, ?)", [text(j.asked.message), text(name), text(said_of(given.text, "content", 200_000)?)])?
     "It will be attached to your answer."

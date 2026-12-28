@@ -113,6 +113,18 @@ export default {
 }
 `
 
+const lab = `
+import { DurableObject } from 'cloudflare:workers'
+export class Desk extends DurableObject {
+  async work(job) {
+    const { cards, files, ...answer } = await (await fetch('https://lab/', { method: 'POST', body: JSON.stringify({ ...job, room: this.ctx.id.name }) })).json()
+    const bytes = all => (all ?? []).map(({ name, body }) => ({ name, bytes: Uint8Array.fromBase64(body) }))
+    return { ...answer, cards: bytes(cards), files: bytes(files) }
+  }
+}
+export default { fetch: () => new Response(null, { status: 404 }) }
+`
+
 const build = process.env.BUILD ? new URL('file://' + process.env.BUILD + '/') : new URL('../build/', import.meta.url)
 const contents = name => readFileSync(new URL(name, build))
 const modules = {
@@ -139,10 +151,18 @@ export class Town {
           name: 'greg',
           compatibilityDate: '2026-10-11',
           exports: { Greg: { type: 'durable-object', storage: 'sqlite' }, Ask: { type: 'durable-object', storage: 'sqlite' } },
-          env: { GREG: object('Greg'), ASK: object('Ask'), GATE: { type: 'durable-object', worker: 'gate', exportName: 'Gate' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' }, OPENAI_API_KEY: { type: 'text', value: 'openai-secret' }, ANTHROPIC_API_KEY: { type: 'text', value: 'anthropic-secret' }, ODYSSEY_TOKEN: { type: 'text', value: 'odyssey-secret' } },
+          env: { GREG: object('Greg'), ASK: object('Ask'), LAB: { type: 'durable-object', worker: 'lab', exportName: 'Desk' }, GATE: { type: 'durable-object', worker: 'gate', exportName: 'Gate' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' }, OPENAI_API_KEY: { type: 'text', value: 'openai-secret' }, ANTHROPIC_API_KEY: { type: 'text', value: 'anthropic-secret' }, ODYSSEY_TOKEN: { type: 'text', value: 'odyssey-secret' } },
           manifest: { mainModule: 'test.js', modules }
         },
         dev: { outboundService: { type: 'fetcher', handler: request => this.#answer(request) } }
+      }, {
+        config: {
+          name: 'lab',
+          compatibilityDate: '2026-10-11',
+          exports: { Desk: { type: 'durable-object', storage: 'sqlite' } },
+          manifest: { mainModule: 'lab.js', modules: { 'lab.js': { type: 'esm', contents: lab } } }
+        },
+        dev: { outboundService: { type: 'fetcher', handler: async request => Response.json(await this.work(await request.json())) } }
       }, {
         config: {
           name: 'gate',
@@ -160,6 +180,13 @@ export class Town {
     await this.until(() => this.sessions + this.resumed > before, 'Greg connects')
     if (!this.resumed) await this.until(() => this.did('GET', /^applications\/@me$/).length, 'Greg asks who owns him')
     return this
+  }
+
+  jobs = []
+  made = {}
+  work(job) {
+    this.jobs.push(job)
+    return { ms: 1_000, ...this.made }
   }
 
   close() { return this.mf.dispose() }
@@ -298,6 +325,8 @@ export class Town {
     const path = url.pathname.slice('/api/v10/'.length)
     const text = request.headers.get('content-type')?.startsWith('multipart/') ? await request.formData().then(async form => {
       this.uploaded = [...form.keys()].filter(key => key.startsWith('files'))
+      this.names = this.uploaded.map(key => form.get(key).name)
+      this.sizes = this.uploaded.map(key => form.get(key).size)
       this.pictures = await Promise.all(form.getAll('files[0]').filter(({ type }) => type === 'image/png').map(async file => [file.name, Buffer.from(await file.arrayBuffer())]))
       return form.get('payload_json')
     }) : await request.text()
@@ -309,6 +338,7 @@ export class Town {
   #rest(method, path, query, body) {
     const [kind, first, part, second, more] = path.split('/')
     if (path === 'users/@me') return Response.json({ id: ME, username: 'greg', bot: true })
+    if (kind === 'users' && names[first]) return Response.json({ ...user(first), avatar: 'face' })
     if (path === 'users/@me/guilds') return Response.json([server, other].map(({ id, name }) => ({ id, name })))
     if (path === 'applications/@me') return Response.json({ id: ME, owner: user(OWNER) })
     if (method === 'GET' && kind === 'guilds') {
@@ -338,7 +368,7 @@ export class Town {
     if (method === 'GET' && kind === 'channels' && part === 'messages') return Response.json(this.messages[first].filter(({ id, timestamp }) => (!query.has('before') || BigInt(id) < BigInt(query.get('before'))) && (!query.has('after') || Date.now() - new Date(timestamp) < 180_000)).slice(0, Number(query.get('limit'))))
     if (method === 'POST' && kind === 'channels' && part === 'messages' && !second && this.refuses?.(body)) return Response.json({}, { status: 403 })
     if (method === 'POST' && kind === 'channels' && part === 'messages' && !second) {
-      const said = { id: id(), channel_id: first, author: user(ME), content: body.content ?? '', timestamp: new Date().toISOString(), attachments: [], embeds: [] }
+      const said = { id: id(), channel_id: first, author: user(ME), content: body.content ?? '', timestamp: new Date().toISOString(), attachments: [], embeds: [], components: body.components ?? [] }
       this.messages[first].unshift(said)
       this.sent = { ...this.sent, [said.id]: body }
       if (said.content.startsWith('-# ')) this.drafts.push(said.content)
@@ -430,6 +460,7 @@ export class Town {
   #claude(body, key) {
     this.asked.push(body)
     if (key !== 'anthropic-secret') return new Response('{}', { status: 401 })
+    if (/strict examiner/.test(body.system)) return Response.json({ content: [{ type: 'text', text: this.exams?.shift() ?? 'OK' }], usage: { input_tokens: 3000, output_tokens: 900 } })
     if (!body.stream) return Response.json({ content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'Node 26 is out. https://nodejs.org' }], usage: { input_tokens: 8000, output_tokens: 90, server_tool_use: { web_search_requests: 1 } } })
     const next = this.script.shift() ?? 'I have nothing to say.'
     return claude(typeof next === 'function' ? next(body) : next)

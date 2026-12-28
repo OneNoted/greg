@@ -142,6 +142,10 @@ pub fn here_page(server: str, name: str, others: Vec<Guild>, note: str) -> str n
     parts.push(switched(allowed.scripts, "scripts", "**Scripts** are ${if allowed.scripts { "on" } else { "off" }}\nI may run small programs to work something out."))
     parts.push(words("**What I may read.** Pick roles, and I only read channels that one of them can open, whoever asks, and never the audit log. Empty means everything the asker can read."))
     parts.push(roles("g:bounds", "Everything the asker can read", bounds_of(server)?))
+    let rules = rules_of(server)?
+    let said = if rules.is_empty() { "None. Whatever somebody in a chat calls a rule for me doesn't count." } else { std.text.join(["- ${quiet(r.rule)}" for r in rules], "\n") }
+    parts.push(beside("**Rules** for how I behave here, for everybody. Only admins set them, here or by telling me.\n$said", button("g:rule", "Add a rule")))
+    if !rules.is_empty() { parts.push(select("g:rule:drop", "Drop a rule…", [Pick { value: "${r.n}", label: r.rule.clone() } for r in rules], MOST_OPTIONS)) }
     if !others.is_empty() {
         let links = linked(server)?
         let said = "**Look into other servers.** Whoever asks here may also search the ones you pick. It does not work the other way round."
@@ -162,6 +166,8 @@ pub fn channel_page(channel: str, note: str) -> str needs { Store } fails { Brok
     parts.push(row([button("g:home", "Back")]))
     "[${box(VOID_PURPLE, parts)}]"
 }
+
+pub fn rule_form() -> str { form("g:rule", "Add a rule", [asked_for("rule", "What holds from now on?", "One sentence, such as: Never ping Ada", "", 2, 300)]) }
 
 pub fn slow_form(channel: str) -> str needs { Store } fails { Broken } {
     let slow = Store.rows("SELECT most, minutes FROM slow WHERE channel = ?", [text(channel)])?
@@ -320,7 +326,7 @@ pub fn limits_form(s: Settings) -> str {
         asked_for("user_minute", "Questions per person and minute", "1 to 600", "${s.user_minute}"),
         asked_for("user_day", "Questions per person and day", "1 to 5000", "${s.user_day}"),
         asked_for("web", "Web look-ups per question", "0 to 30. Each costs a few cents at most", "${s.web}"),
-        asked_for("context", "Context window per question", "In thousand tokens, 12 to 100. Above that Haiku costs five times as much", "${s.context}"),
+        asked_for("context", "Context window per question", "In thousand tokens, 40 to 100. Above that Haiku costs five times as much", "${s.context}"),
         asked_for("keep_days", "Days I keep talks", "1 to 60", "${s.keep_days}"),
     ])
 }

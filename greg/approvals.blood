@@ -43,7 +43,7 @@ priv fn target(j: Job, given: Input) -> Person needs { World } fails { Trouble }
     Person { id, roles: reply.read<Member>()?.roles.clone() }
 }
 
-priv fn plan(j: Job, p: Place, tool: str, given: Input, now: u64) -> (str, Vec<Call>) needs { World } fails { Trouble } {
+priv fn plan(j: Job, p: Place, tool: str, given: Input, now: u64) -> (str, Vec<Call>) needs { Store, World } fails { Broken, Trouble } {
     let base = "guilds/${j.asked.server}"
     let why = "Asked by ${j.asked.name} (${j.asked.user}): ${clipped(given.reason ?? "", 200)}"
     match tool {
@@ -64,6 +64,7 @@ priv fn plan(j: Job, p: Place, tool: str, given: Input, now: u64) -> (str, Vec<C
             let lines = [if near.find_index({ m => m.id == id }) is .Some(at) { "${quiet(near[at].author.shown())}: ${quiet(clipped(near[at].content.replace("\n", " "), 45))}" } else { "older: https://discord.com/channels/${j.asked.server}/${j.at}/$id" } for id in ids]
             return ("delete ${ids.len()} message${if ids.len() == 1 { "" } else { "s" }} in this channel:\n>>> ${std.text.join(lines, "\n")}", calls)
         },
+        "set_rule" => return (if given.number is .Some(n) { "drop this rule:\n>>> ${quiet(rule_named(j.asked.server, n)?)}" } else { "keep this rule for everybody here, from now on:\n>>> ${quiet(new_rule(j.asked.server, given.text ?? "")?)}" }, []),
         "teach_server" => return ("save this page for everybody here, **${quiet(said_of(given.name, "name", LONGEST_NAME)?)}**:\n>>> ${quiet(clipped(given.text ?? "(nothing, so the page goes away)", 900))}", []),
         _ => {},
     }
@@ -114,8 +115,8 @@ priv fn concluded(j: Job, p: Place, a: Approval, now: u64) -> Outcome needs { St
     let (_, calls) = plan(j, p, a.tool, given, now)?
     let taken = Store.rows("UPDATE approvals SET state = 'doing' WHERE n = ? AND state = 'yes' RETURNING n", [int(a.n)])?
     if taken.is_empty() { return .Refused("It may have been done already. I won't do it twice") }
-    if a.tool == "teach_server" {
-        let said = taught(j, given, now) catch {
+    if a.tool is "teach_server" | "set_rule" {
+        let said = carried_out(j, a.tool, given, now) catch {
             Trouble { why } => { run("UPDATE approvals SET state = 'failed' WHERE n = ?", [int(a.n)])?; return .Refused(why) },
             Broken { why } => fail Broken { why },
         }

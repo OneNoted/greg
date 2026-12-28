@@ -4,17 +4,38 @@ pub struct Work { pub name: str, pub question: str, pub steps: str, pub answer: 
 
 priv const MOST_WORK: u64 = 5
 priv const LONGEST_FIND: u64 = 1_100
+priv const LONGEST_SHOWN: u64 = 3_200
+priv const STILL_MEANT_MS: u64 = 20 * MINUTE_MS
 priv const LONGEST_STEPS: u64 = 4_000
 
 priv fn may_be_kept(j: Job, name: str, given: Input) -> bool {
-    if !(name is "find_person" | "stats" | "season" | "captures" | "territory" | "wynnbuilder" | "wiki" | "react" | "search_messages" | "read_messages" | "web_search" | "list_channels") { return false }
+    if !(name is "find_person" | "stats" | "season" | "captures" | "territory" | "wynnbuilder" | "wiki" | "react" | "search_messages" | "read_messages" | "web_search" | "list_channels" | "show_page" | "run_code") { return false }
     (given.server ?? "") == "" || (given.server ?? "") == j.asked.server
 }
 
 pub fn keep_step(j: Job, name: str, arguments: str, given: Input, found: str, now: u64) needs { Store } fails { Broken } {
     if !may_be_kept(j, name, given) { return }
-    let step = "- $name ${clipped(arguments, 200)} gave: ${clipped(found.replace("\n", " / "), LONGEST_FIND)}${if found.len() > LONGEST_FIND { " (cut short here, you saw it whole)" } else { "" }}\n"
+    let step = if name == "show_page" { "- show_page showed everybody this ${given.kind ?? "page"}: ${clipped((given.text ?? "").replace("\n", " / "), if given.kind == .Some("html") { 600 } else { LONGEST_SHOWN })}\n" } else { "- $name ${clipped(arguments, 200)} gave: ${clipped(found.replace("\n", " / "), LONGEST_FIND)}${if found.len() > LONGEST_FIND { " (cut short here, you saw it whole)" } else { "" }}\n" }
     run("INSERT INTO work (message, place, at, user, name, question, steps, answer) VALUES (?, ?, ?, ?, ?, ?, ?, '') ON CONFLICT (message) DO UPDATE SET steps = substr(steps || excluded.steps, 1, $LONGEST_STEPS)", [text(j.asked.message), text(j.at), int(now), text(j.asked.user), text(j.asked.name), text(clipped(j.question, 300)), text(step)])?
+}
+
+pub fn keep_source(j: Job, name: str, given: Input) needs { Store } fails { Broken } {
+    if !(name is "show_page" | "run_code") { return }
+    run("INSERT OR REPLACE INTO shown (message, kind, source) VALUES (?, ?, ?)", [text(j.asked.message), text("${if name == "show_page" { page_kind(given) } else if given.kind is .Some(k) { k.clone() } else { "python" }}${if given.seconds is .Some(s) && s > 0.0 { ", seconds: $s" } else { "" }}"), text(given.text ?? "")])?
+}
+
+pub struct Source { pub kind: str, pub source: str }
+
+pub fn sources_of(replied: Option<Quoted>, me: str, place: str, since: u64, now: u64) -> Vec<Source> needs { Store } fails { Broken } {
+    let message: str = ""
+    if replied is .Some(q) {
+        if q.author.id != me { return [] }
+        if q.message_reference is .Some(to) { message = to.message_id.clone() }
+    } else {
+        for r in Store.rows("SELECT message FROM work WHERE place = ? AND at > ? AND answer <> '' ORDER BY at DESC LIMIT 1", [text(place), int(now.saturating_sub(STILL_MEANT_MS))])? { message = r.text(0) }
+    }
+    if (std.num.parse_u64(message) ?? 0) <= since { return [] }
+    [Source { kind: r.text(0), source: r.text(1) } for r in Store.rows("SELECT kind, source FROM shown JOIN work ON work.message = shown.message WHERE shown.message = ? AND place = ?", [text(message), text(place)])?]
 }
 
 pub fn close_work(message: str, place: str, answer: str) needs { Store } fails { Broken } { run("UPDATE work SET answer = ? WHERE message = ? AND place = ?", [text(answer), text(message), text(place)])? }

@@ -1,0 +1,81 @@
+namespace greg
+
+pub const MADE: str = ".made"
+priv const CARD: str = "greg-"
+priv const MOST_UPLOADS: u64 = 10
+priv const LONGEST_SOURCE: u64 = 40_000
+priv const MOST_FACES_USED: u64 = 8
+priv const NANO_A_MS: u64 = 60
+priv const UNTIL_ASLEEP_MS: u64 = 60_000
+
+@derive(std.Json)
+priv struct Task { @std.Json(rename: "do") what: str, message: str, at: str, text: str, title: str, kind: str, seconds: f64, people: Vec<str> }
+
+@derive(std.Json)
+priv struct Made { failed: bool = false, said: str = "", cards: Vec<File> = [], files: Vec<File> = [], pages: u64 = 0, used: Vec<str> = [], ms: u64 = 0, views: Vec<str> = [] }
+
+priv fn sent_to_lab(j: Job, what: str, given: Input, kind: str) -> Made needs { Store, World } fails { Broken, Trouble } {
+    let people = given.people.filter({ id => is_id(id) })
+    people.truncate(MOST_FACES_USED)
+    let task = Task { what: what.clone(), message: j.asked.message.clone(), at: j.at.clone(), seconds: given.seconds ?? 0.0, people, text: said_of(given.text, "text", LONGEST_SOURCE)?, title: clipped((given.title ?? "").trim(), 100), kind: kind.clone() }
+    let reply = one(Call { to: "lab", path: j.asked.message.clone(), body: std.json.encode(task) })
+    let made = std.json.decode<Made>(reply.body) catch { std.json.Bad { .. } => fail Trouble { why: "The machine for this did not start just now. Do it without" } }
+    add_cost(j.asked.message, NANO_A_MS * (made.ms + UNTIL_ASLEEP_MS))?
+    made
+}
+
+priv fn kept_file(j: Job, f: File, prefix: str = "") needs { Store } fails { Broken } { run("INSERT OR REPLACE INTO files (message, name, body) VALUES (?, ?, ?)", [text(j.asked.message), text("$prefix${f.name}$MADE"), text(f.body)])? }
+
+pub fn page_kind(given: Input) -> str {
+    let said = (given.text ?? "").trim_start().lower()
+    if ["<!doctype", "<html", "<body", "<style", "<svg", "<div", "<canvas"].any({ start => said.starts_with(start) }) { return "html" }
+    if said.starts_with("\\documentclass") { return "latex" }
+    "${given.kind ?? "markdown"}"
+}
+
+pub fn show_page(j: Job, given: Input, now: u64) -> str needs { Store, World } fails { Broken, Trouble } {
+    let kind = page_kind(given)
+    if !(kind is "markdown" | "html" | "typst" | "latex") { fail Trouble { why: "kind is markdown, html, typst or latex" } }
+    let made = sent_to_lab(j, "page", given, kind)?
+    if made.failed { fail Trouble { why: "There is a mistake in the page:\n${clipped(made.said, 2_000)}\nCorrect it and call show_page again" } }
+    run("DELETE FROM files WHERE message = ? AND (name LIKE '${CARD}card-%$MADE' OR name LIKE '%.pdf$MADE')", [text(j.asked.message)])?
+    for name in made.used { run("DELETE FROM files WHERE message = ? AND name = ?", [text(j.asked.message), text("$name$MADE")])? }
+    for f in made.cards { kept_file(j, f, CARD)? }
+    for f in made.files { kept_file(j, f)? }
+    let mistakes = examined(j, made.views, given.text ?? "", now)?
+    if mistakes != "" { return "The page is made, but somebody who knows the subject has checked it and says:\n$mistakes\nWork each point out for yourself. Where it is right, correct the source, also a drawing with run_code, and call show_page again with the whole page. Where it is wrong, leave it. If nothing has to change, answer with one line of at most ten words that hands it over. People only ever see the last version and know nothing of this check: never mention it, or anything that you changed, fixed or verified." }
+    let complaints = if made.said == "" { "" } else { " The browser says: ${clipped(made.said, 900)}. Correct that with another show_page if it matters." }
+    "It appears below your answer, as ${made.cards.len()} ${if made.cards.len() == 1 { "picture" } else { "pictures" }}${if made.files.is_empty() { "" } else { " and a PDF" }}.$complaints Everybody sees it, so your answer is now one line of at most ten words that hands it over, like a friend does. Nothing about what is on it, how it was made, or what was changed, fixed or checked."
+}
+
+pub fn run_code(j: Job, given: Input) -> str needs { Store, World } fails { Broken, Trouble } {
+    let kind = given.kind ?? "python"
+    if !(kind is "python" | "lean") { fail Trouble { why: "kind is python or lean" } }
+    let made = sent_to_lab(j, kind, given, kind)?
+    for f in made.files { kept_file(j, f)? }
+    let files = if made.files.is_empty() { "" } else { "\nAttached to your answer: ${std.text.join([f.name.clone() for f in made.files], ", ")}. If you explain something with it, make a page now with show_page, with the picture on it as ![](${made.files[0].name}): formulas and steps don't belong in the chat." }
+    let said = clipped(made.said, MOST_FOUND)
+    if made.failed { fail Trouble { why: "It ended with an error:\n$said$files" } }
+    "${if said != "" { said } else if kind == "lean" { "Lean accepts it, without any complaint." } else { "It ran and printed nothing." }}$files"
+}
+
+priv const MOST_FOUND: u64 = 9_000
+
+pub fn is_card(f: File) -> bool { f.name.starts_with("${CARD}card-") }
+
+priv fn is_picture(name: str) -> bool { [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm"].any({ kind => name.ends_with(kind) }) }
+
+pub fn uploads(files: Vec<File>) -> Vec<File> {
+    let out = files.filter({ f => is_card(f) })
+    for f in files { if !is_card(f) && out.len() < MOST_UPLOADS { out.push(f.clone()) } }
+    out
+}
+
+pub fn with_cards(message: str, said: str, files: Vec<File>, pings: Vec<str>, nonce: str) -> str {
+    let parts: Vec<str> = if said == "" { [] } else { [words(said)] }
+    for f in files {
+        let name = f.name.replace(MADE, "").replace(DRAWN, ".png").replace(LIVE_MAP, "map.png")
+        parts.push(if is_picture(name) { "{\"type\":12,\"items\":[{\"media\":{\"url\":${quoted("attachment://$name")}}}]}" } else { "{\"type\":13,\"file\":{\"url\":${quoted("attachment://$name")}}}" })
+    }
+    "{\"flags\":$NEW_LAYOUT,\"components\":[${std.text.join(parts, ",")}],\"allowed_mentions\":${std.json.encode(Mentions { users: pings.clone() })},\"message_reference\":{\"message_id\":${quoted(message)},\"fail_if_not_exists\":false},\"nonce\":${quoted(nonce)},\"enforce_nonce\":true}"
+}

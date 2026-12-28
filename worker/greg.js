@@ -3,6 +3,7 @@ import module from './greg.wasm'
 import { alias } from './alias.js'
 import { build } from './builds.js'
 import { draw } from './charts.js'
+import { belongings, Files, isMade } from './files.js'
 import { Sandboxes } from './sandbox.js'
 
 const DAY = 86_400_000
@@ -37,10 +38,13 @@ export class Greg extends DurableObject {
   #painted
   #fails = new Map()
   #ups = 0
+  #looks = new Map()
+  #files
 
   constructor(ctx, env) {
     super(ctx, env)
     this.#places = new Map(ctx.storage.kv.get('places'))
+    this.#files = new Files(ctx.storage.sql)
     this.blood = new Sandboxes(module, {
       rows: (statement, values) => [...ctx.storage.sql.exec(statement, ...values).raw()],
       send: calls => Promise.all(calls.map(call => this.#send(call).catch(error => {
@@ -56,6 +60,7 @@ export class Greg extends DurableObject {
     const { kv } = this.ctx.storage
     if (Date.now() - (kv.get('swept') ?? 0) < DAY / 24) return
     kv.put('swept', Date.now())
+    this.#files.tidy()
     await this.blood.call('greg_tidy').catch(error => this.#report('tidy', error))
   }
 
@@ -72,11 +77,19 @@ export class Greg extends DurableObject {
     return 'lost'
   }
 
-  act(asked) { return this.blood.call('greg_act', asked) }
+  async act(asked) {
+    const outcome = await this.blood.call('greg_act', asked)
+    const pictures = this.#looks.get(asked.message)
+    this.#looks.delete(asked.message)
+    return pictures?.length ? { ...outcome, pictures } : outcome
+  }
 
   show(working) { return this.blood.call('greg_show', working) }
 
-  finish(ended) { return this.blood.call('greg_finish', ended) }
+  async finish(ended) {
+    await this.blood.call('greg_finish', ended)
+    this.#files.drop(ended.message)
+  }
 
   #announce() {
     if (this.#ups++ >= UPS) return
@@ -186,6 +199,7 @@ export class Greg extends DurableObject {
     if (to === 'guard') return this.#judge(path, body)
     if (STATS[to]) return this.#stats(STATS[to] + path)
     if (to === 'odyssey') return this.#odyssey(path)
+    if (to === 'lab') return this.#lab(JSON.parse(body))
     if (to === 'builds') return { status: 200, body: await build(JSON.parse(body)) }
     if (to === 'openai') return this.#ask('https://api.openai.com/v1/' + path, { Authorization: 'Bearer ' + this.env.OPENAI_API_KEY }, body)
     if (to === 'anthropic') {
@@ -200,6 +214,22 @@ export class Greg extends DurableObject {
     if (kept && (reply.status === 200 || reply.status === 404 && user)) this.#seen.set(path, { at: Date.now(), reply })
     if (user && [200, 404].includes(reply.status)) this.#learn(server, user, reply.status === 200 ? JSON.parse(reply.body).nick ?? '' : undefined)
     return reply
+  }
+
+  async #lab(job) {
+    const read = path => this.#discord('GET', path, '', '', []).then(({ status, body }) => status === 200 ? JSON.parse(body) : undefined)
+    const inputs = job.do === 'lean' ? [] : await belongings(job, read)
+    const { looks, ...made } = await this.env.LAB.getByName(`${job.message}-${job.do === 'lean' ? 'proof' : 'desk'}`).work({ ...job, inputs })
+    if (looks?.length) this.#looks.set(job.message, looks)
+    const lost = []
+    const keep = (files, kind) => (files ?? []).flatMap(({ name, bytes }) => {
+      const key = this.#files.keep(job.message, kind, name, bytes)
+      if (!key) lost.push(name)
+      return key ? [{ name, body: key }] : []
+    })
+    const [cards, files] = [keep(made.cards, 'card'), keep(made.files, 'file')]
+    const said = lost.length ? `${made.said}\n${lost.join(', ')} did not fit: all files of an answer may have 9 MB together` : made.said
+    return { status: 200, body: JSON.stringify({ ...made, said, cards, files }) }
   }
 
   async #stats(url) {
@@ -237,6 +267,7 @@ export class Greg extends DurableObject {
 
   async #file({ name, body }) {
     if (name === 'map.live') return this.#map().then(picture => [picture, 'map.png'], () => [new Blob(['The map did not answer.'], { type: 'text/plain' }), 'map.txt'])
+    if (isMade(name)) return this.#files.read(name, body)
     if (!name.endsWith('.chart')) return [new Blob([body], { type: 'text/plain' }), name]
     return [new Blob([draw(body)], { type: 'image/png' }), name.replace('.chart', '.png')]
   }

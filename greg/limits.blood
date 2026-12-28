@@ -1,6 +1,6 @@
 namespace greg
 
-pub const ANSWER_TOKENS: u64 = 8_000
+pub const ANSWER_TOKENS: u64 = 16_000
 pub const SEARCH_CALL: u64 = CENT
 pub const SEARCH_ANSWER_TOKENS: u64 = 8_000
 priv const SEARCHES_HELD: u64 = 3

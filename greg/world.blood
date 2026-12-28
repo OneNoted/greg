@@ -74,7 +74,10 @@ pub struct Pair { pub name: str = "", pub value: str = "" }
 pub struct Footer { pub text: str = "" }
 
 @derive(std.Json)
-pub struct Part { pub content: Option<str> = .None, pub components: Vec<Part> = [] }
+pub struct Part { pub content: Option<str> = .None, pub components: Vec<Part> = [], pub items: Vec<Shown> = [] }
+
+@derive(std.Json)
+pub struct Shown { pub media: Preview = Preview {} }
 
 @derive(std.Json)
 pub struct Emoji { pub id: Option<str> = .None, pub name: Option<str> = .None }
@@ -86,7 +89,7 @@ pub struct Reaction { pub count: u64 = 0, pub me: bool = false, pub emoji: Emoji
 pub struct Quoted { pub id: str, pub channel_id: str = "", pub author: User, pub content: str = "", pub timestamp: str = "", pub attachments: Vec<Attachment> = [], pub embeds: Vec<Embed> = [], pub mentions: Vec<User> = [], pub message_reference: Option<Pointer> = .None, pub reactions: Vec<Reaction> = [], pub components: Vec<Part> = [], pub sticker_items: Vec<Sticker> = [], pub message_snapshots: Vec<Snapshot> = [], pub referenced_message: Option<Answered> = .None }
 
 @derive(std.Json)
-pub struct Answered { pub author: User, pub content: str = "" }
+pub struct Answered { pub author: User, pub content: str = "", pub components: Vec<Part> = [] }
 
 @derive(std.Json)
 pub struct Snapshot { pub message: Forward }

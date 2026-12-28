@@ -248,6 +248,18 @@ priv fn governed(i: Interaction, data: Chosen, who: Person, now: u64) needs { St
             switch_feature(here, data.custom_id)?
             return about_here(i, "")?
         },
+        "g:rule" if is_form => {
+            keep_rule(here, field(data, "rule"), who.id, now) catch {
+                Trouble { why } => return about_here(i, "⚠️ $why.")?,
+                Broken { why } => fail Broken { why },
+            }
+            return about_here(i, "Saved.")?
+        },
+        "g:rule" => return respond(i, rule_form()),
+        "g:rule:drop" => {
+            for n in data.values { drop_rule(here, std.num.parse_u64(n) ?? 0)? }
+            return about_here(i, "Dropped.")?
+        },
         "g:look" => {
             link(here, data.values, who.id, now)?
             return about_here(i, "Saved.")?

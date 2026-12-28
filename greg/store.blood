@@ -47,7 +47,7 @@ priv fn number(statement: str, values: [Cell]) -> u64 needs { Store } fails { Br
     if rows.is_empty() { 0 } else { rows[0].count(0) }
 }
 
-priv const SCHEMA: [str; 30] = [
+priv const SCHEMA: [str; 33] = [
     "CREATE TABLE IF NOT EXISTS kept (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
     "CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, moderation INTEGER NOT NULL DEFAULT 0, scripts INTEGER NOT NULL DEFAULT 0) STRICT",
     "CREATE TABLE IF NOT EXISTS links (server TEXT NOT NULL, other TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (server, other)) STRICT",
@@ -77,6 +77,9 @@ priv const SCHEMA: [str; 30] = [
     "CREATE TABLE IF NOT EXISTS turns (channel TEXT NOT NULL, user TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
     "CREATE TABLE IF NOT EXISTS unpinged (user TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT",
     "CREATE TABLE IF NOT EXISTS pings (user TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+    "CREATE TABLE IF NOT EXISTS shown (message TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (message, kind)) STRICT, WITHOUT ROWID",
+    "CREATE TRIGGER IF NOT EXISTS forget_shown AFTER DELETE ON work BEGIN DELETE FROM shown WHERE message = old.message; END",
+    "CREATE TABLE IF NOT EXISTS rules (n INTEGER PRIMARY KEY, server TEXT NOT NULL, rule TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
     "CREATE TABLE IF NOT EXISTS files (message TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (message, name)) STRICT",
 ]
 

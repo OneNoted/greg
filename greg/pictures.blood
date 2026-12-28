@@ -6,6 +6,7 @@ pub struct Picture { pub from: str, pub still: str = "", pub moving: str = "" }
 priv const MOST_PICTURES: u64 = 4
 priv const MOST_FROM_CHAT: u64 = 2
 priv const STILL_FRESH: u64 = 6
+priv const STILL_FRESH_MS: u64 = 10 * MINUTE_MS
 priv const LOTTIE: u64 = 3
 priv const GIF: u64 = 4
 
@@ -30,8 +31,18 @@ priv fn seen_in(attachments: Vec<Attachment>, embeds: Vec<Embed>, stickers: Vec<
     out
 }
 
+priv fn hung(parts: Vec<Part>) -> Vec<Attachment> {
+    let out: Vec<Attachment> = []
+    for p in parts {
+        for i in p.items { out.push(Attachment { url: i.media.url.clone(), content_type: i.media.content_type.clone() }) }
+        for a in hung(p.components) { out.push(a.clone()) }
+    }
+    out
+}
+
 priv fn seen_by(q: Quoted, from: str) -> Vec<Picture> {
     let out = seen_in(q.attachments, q.embeds, q.sticker_items, from)
+    for p in seen_in(hung(q.components), [], [], from) { out.push(p.clone()) }
     for s in q.message_snapshots { for p in seen_in(s.message.attachments, s.message.embeds, s.message.sticker_items, "what was forwarded in $from") { out.push(p.clone()) } }
     out
 }
@@ -39,11 +50,12 @@ priv fn seen_by(q: Quoted, from: str) -> Vec<Picture> {
 pub fn pictures(m: Message, about: Option<Quoted>, recent: Vec<Quoted>, me: str) -> Vec<Picture> {
     let out = seen_in(m.attachments, m.embeds, m.sticker_items, "the request itself")
     if m.referenced_message is .Some(q) { for p in seen_by(q, "the message they reply to, by ${q.author.shown()}") { out.push(p.clone()) } }
-    if out.is_empty() {
+    let from = if m.referenced_message is .Some(q) { sent_at(q.id) } else { 0 }
+    if out.is_empty() || from > 0 {
         for at in 0..std.num.min(recent.len(), STILL_FRESH) {
             let q: view Quoted = recent[at]
-            if q.author.id == me { continue }
-            for p in seen_by(q, "a message just before this one, by ${q.author.shown()}") { if out.len() < MOST_FROM_CHAT { out.push(p.clone()) } }
+            if q.author.id == me || sent_at(q.id) <= from || sent_at(q.id) + STILL_FRESH_MS < sent_at(m.id) { continue }
+            for p in seen_by(q, "<chat>, posted by ${q.author.shown()} before the request. It only matters if the request is about it") { if out.len() < MOST_FROM_CHAT { out.push(p.clone()) } }
         }
     }
     if about is .Some(post) { for p in seen_by(post, "the post this thread is about") { out.push(p.clone()) } }

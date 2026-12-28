@@ -58,6 +58,7 @@ pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> ne
     if replies.len() < 5 { settle(m.id, "failed", GUARD_COST)?; return .None }
     let p = placed(replies[0], replies[1], replies[2], m.channel_id) catch { Trouble { why } => { settle(m.id, "failed", GUARD_COST)?; reply(m, "$why."); return .None }, Broken { why } => fail Broken { why } }
     if judged_twice(replies[3]) { add_cost(m.id, GUARD_COST)? }
+    let runs_him = is_admin(m.author.id)?
     let first = ruling(s, replies[3])
     if first is .No { .. } {
         let around: Vec<Quoted> = replies[4].read<Vec<Quoted>>() catch { Trouble { .. } => [] }
@@ -66,6 +67,7 @@ pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> ne
     }
     match first {
         .Fine => {},
+        .No { is_trick: true, .. } if runs_him => {},
         .No { why, is_trick } => {
             settle(m.id, if is_trick { "tricked" } else { "refused" }, GUARD_COST)?
             let is_blocked = is_trick && strike(m.author.id, now)?
@@ -124,9 +126,9 @@ pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> ne
     let games = players_of([u.id.clone() for u in people if u.id == who.id || nicks.any({ n => n.id == u.id })], server)?
     let has_ranks = ranks_for(server)? != ""
     let about_here = about_server(p.server, p.here, who.id)?
-    let scene = Scene { reminder: reminder(s.persona), season: running_season()?, has_ranks, work, past, games, about, above, place: p, m: heard, question, me: me.clone(), recent, others, unpinged: [u.id.clone() for u in people if wants_no_pings(u.id)?], soul: soul_of(who.id)?, own: facts_about(server, who.id, open, 12)?, shared: facts_about(server, EVERYONE, open, 12)?, powers }
+    let scene = Scene { made: sources_of(m.referenced_message, me, m.channel_id, std.num.max(since, since_mine), now)?, rules: rules_of(server)?, runs_him, reminder: reminder(s.persona), season: running_season()?, has_ranks, work, past, games, about, above, place: p, m: heard, question, me: me.clone(), recent, others, unpinged: [u.id.clone() for u in people if wants_no_pings(u.id)?], soul: soul_of(who.id)?, own: facts_about(server, who.id, open, 12)?, shared: facts_about(server, EVERYONE, open, 12)?, powers }
     let seen = pictures(scene.m, scene.about, scene.recent, me)
-    .Some(Start { pictures: seen, message: m.id.clone(), model, user: who.id.clone(), instructions: "$INSTRUCTIONS\n\n$SLANG\n\n$WYNNCRAFT${voice(s.persona)}", about_here, opening: opening(scene), tools: tools(s, allowed, SEND | SEND_POLLS | (if allowed.moderation { powers } else { 0 })), turns: s.turns, scripts: allowed.scripts, context: s.context * 1_000, output: ANSWER_TOKENS, thinking: s.thinking.clone() })
+    .Some(Start { pictures: seen, message: m.id.clone(), model, user: who.id.clone(), instructions: "$INSTRUCTIONS\n    - You run on ${model.name}. If somebody talks about your brothers, your family or your makers, they mean other models and the company that makes them.\n\n$SLANG\n\n$WYNNCRAFT${voice(s.persona)}", about_here, opening: opening(scene), tools: tools(s, allowed, SEND | SEND_POLLS | (if allowed.moderation { powers } else { 0 })), turns: s.turns, scripts: allowed.scripts, context: s.context * 1_000, output: ANSWER_TOKENS, thinking: s.thinking.clone() })
 }
 
 pub fn split(said: str, most: u64) -> Vec<str> {
@@ -206,18 +208,20 @@ priv fn reactions(said: str, j: Job) -> (str, Vec<str>) needs { World } {
 pub fn finish(e: Ended, now: u64) needs { Store, World } fails { Broken } {
     let j = job(e.message) catch { Trouble { .. } => return, Broken { why } => fail Broken { why } }
     let said = if e.said.trim() == "" { "I couldn't finish that one${if e.why == "" { "" } else { " (${clipped(e.why, 120)})" }}. Ask me again, maybe in smaller pieces." } else { e.said.clone() }
-    let (said, faces) = reactions(without_lone_ping(said, j.asked.user), j)
+    let (said, faces) = reactions(without_shop_talk(e.message, without_lone_ping(said, j.asked.user))?, j)
     said = said.replace("@everyone", "@\u{200b}everyone").replace("@here", "@\u{200b}here")
     let plain = said.clone()
     said = with_clocks(said, sent_at(e.message))
     faces = faces.filter({ face => one(discord("PUT", "channels/${j.at}/messages/${e.message}/reactions/${escaped(face)}/@me")).is_fine() })
-    if said == "" {
+    let files = uploads([File { name: r.text(0), body: r.text(1) } for r in Store.rows("SELECT name, body FROM files WHERE message = ? ORDER BY name", [text(e.message)])?])
+    let has_cards = files.any({ f => is_card(f) })
+    if said == "" && !has_cards {
         let _ = over_draft(e.message, j.at, "", false, [])?
         keep_talk(e.message, clipped(j.question, 2_000), if faces.is_empty() { "(nothing)" } else { "(only a reaction, ${std.text.join(faces, " ")})" })?
         return close(e, true)?
     }
-    let files = [File { name: r.text(0), body: r.text(1) } for r in Store.rows("SELECT name, body FROM files WHERE message = ?", [text(e.message)])?]
     let parts = split(said, LONGEST_POST)
+    if parts.is_empty() { parts.push("") }
     if parts.len() > MOST_POSTS {
         files.push(File { name: "answer.md", body: said.clone() })
         parts.truncate(1)
@@ -230,7 +234,13 @@ pub fn finish(e: Ended, now: u64) needs { Store, World } fails { Broken } {
         if at == 0 {
             post.allowed_mentions.users = may_ping(pinged(parts[at]), now)?
             let own: Vec<File> = if last == 0 { files.clone() } else { [] }
-            if over_draft(e.message, j.at, parts[at], post.allowed_mentions.users.is_empty(), own)? { sent += 1; continue }
+            if over_draft(e.message, j.at, parts[at], post.allowed_mentions.users.is_empty() && !has_cards, own)? { sent += 1; continue }
+        }
+        if at == last && has_cards {
+            let call = discord("POST", "channels/${j.at}/messages", with_cards(e.message, parts[at], files, post.allowed_mentions.users, "${e.message}-page"))
+            call.files = files.clone()
+            if one(call).is_fine() { sent += 1; continue }
+            if post.content == "" { post.content = "Here you go." }
         }
         let call = discord("POST", "channels/${j.at}/messages", std.json.encode(post))
         if at == last { call.files = std.mem.take(mut files) }
