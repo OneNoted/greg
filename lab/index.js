@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 
-const IDLE = 60_000
-const PATIENCE = 120_000
+const IDLE = 300_000
+const PATIENCE = 290_000
 const DESK = ['python3', '/desk/desk.py']
 const LEAN = ['timeout', '100', 'lean', '--stdin']
 const HEAD = 'import Desk\n'

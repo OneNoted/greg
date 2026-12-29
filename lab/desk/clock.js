@@ -7,6 +7,13 @@
     static now() { return began + now }
   }
   performance.now = () => now
+  let seed = 20_261_229
+  Math.random = () => {
+    seed = seed + 0x6D2B79F5 | 0
+    let n = Math.imul(seed ^ seed >>> 15, 1 | seed)
+    n = n + Math.imul(n ^ n >>> 7, 61 | n) ^ n
+    return ((n ^ n >>> 14) >>> 0) / 4_294_967_296
+  }
   const later = every => (run, wait = 0, ...given) => {
     timers.set(next, { run, at: now + Math.max(1, wait), every: every && Math.max(1, wait), given })
     return next++

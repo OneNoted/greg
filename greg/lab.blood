@@ -4,20 +4,21 @@ pub const MADE: str = ".made"
 priv const CARD: str = "greg-"
 priv const MOST_UPLOADS: u64 = 10
 priv const LONGEST_SOURCE: u64 = 40_000
+priv const LONGEST_FILM: u64 = 80_000
 priv const MOST_FACES_USED: u64 = 8
 priv const NANO_A_MS: u64 = 60
 priv const UNTIL_ASLEEP_MS: u64 = 60_000
 
 @derive(std.Json)
-priv struct Task { @std.Json(rename: "do") what: str, message: str, at: str, text: str, title: str, kind: str, seconds: f64, people: Vec<str>, show: Option<Vec<str>> }
+priv struct Task { @std.Json(rename: "do") what: str, message: str, at: str, text: str, title: str, kind: str, seconds: f64, people: Vec<str>, show: Option<Vec<str>>, swap: Vec<str>, look: Vec<str>, music: str, earlier: str }
 
 @derive(std.Json)
-priv struct Made { failed: bool = false, said: str = "", cards: Vec<File> = [], files: Vec<File> = [], pages: u64 = 0, used: Vec<str> = [], ms: u64 = 0, views: Vec<str> = [] }
+priv struct Made { failed: bool = false, said: str = "", cards: Vec<File> = [], files: Vec<File> = [], pages: u64 = 0, used: Vec<str> = [], ms: u64 = 0, views: Vec<str> = [], source: str = "" }
 
-priv fn sent_to_lab(j: Job, what: str, given: Input, kind: str) -> Made needs { Store, World } fails { Broken, Trouble } {
+priv fn sent_to_lab(j: Job, what: str, given: Input, kind: str, earlier: str = "") -> Made needs { Store, World } fails { Broken, Trouble } {
     let people = given.people.filter({ id => is_id(id) })
     people.truncate(MOST_FACES_USED)
-    let task = Task { what: what.clone(), message: j.asked.message.clone(), at: j.at.clone(), seconds: given.seconds ?? 0.0, people, text: said_of(given.text, "text", LONGEST_SOURCE)?, title: clipped((given.title ?? "").trim(), 100), kind: kind.clone(), show: given.show.clone() }
+    let task = Task { what: what.clone(), message: j.asked.message.clone(), at: j.at.clone(), seconds: given.seconds ?? 0.0, people, text: if what == "film" && (given.text ?? "") == "" { "" } else { said_of(given.text, "text", if what == "film" { LONGEST_FILM } else { LONGEST_SOURCE })? }, title: clipped((given.title ?? "").trim(), 100), kind: kind.clone(), show: given.show.clone(), swap: given.swap.clone(), look: given.look.clone(), music: (given.music ?? "").trim().lower(), earlier: earlier.clone() }
     let reply = one(Call { to: "lab", path: j.asked.message.clone(), body: std.json.encode(task) })
     let made = std.json.decode<Made>(reply.body) catch { std.json.Bad { .. } => fail Trouble { why: "The machine for this did not start just now. Do it without" } }
     add_cost(j.asked.message, NANO_A_MS * (made.ms + UNTIL_ASLEEP_MS))?
@@ -46,6 +47,23 @@ pub fn show_page(j: Job, given: Input, now: u64) -> str needs { Store, World } f
     if mistakes != "" { return "The page is made, but somebody who knows the subject has checked it and says:\n$mistakes\nWork each point out for yourself. Where it is right, correct the source, also a drawing with run_code, and call show_page again with the whole page. Where it is wrong, leave it. If nothing has to change, answer with one line of at most ten words that hands it over. People only ever see the last version and know nothing of this check: never mention it, or anything that you changed, fixed or verified." }
     let complaints = if made.said == "" { "" } else { " The browser says: ${clipped(made.said, 900)}. Correct that with another show_page if it matters." }
     "It appears below your answer, as ${made.cards.len()} ${if made.cards.len() == 1 { "picture" } else { "pictures" }}${if made.files.is_empty() { "" } else { " and a PDF" }}.$complaints Everybody sees it, so your answer is now one line of at most ten words that hands it over, like a friend does. Nothing about what is on it, how it was made, or what was changed, fixed or checked."
+}
+
+priv fn film_of(message: str) -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT source FROM shown WHERE message = ? AND kind LIKE 'film%'", [text(message)])?
+    if rows.is_empty() { "" } else { rows[0].text(0) }
+}
+
+pub fn make_video(j: Job, given: Input) -> str needs { Store, World } fails { Broken, Trouble } {
+    let made = sent_to_lab(j, "film", given, "film", if j.made == "" { "" } else { film_of(j.made)? })?
+    if made.failed { fail Trouble { why: "It didn't work:\n${clipped(made.said, 3_000)}\nCorrect it with swap" } }
+    run("DELETE FROM shown WHERE message = ? AND kind LIKE 'film%'", [text(j.asked.message)])?
+    run("INSERT INTO shown (message, kind, source) VALUES (?, ?, ?)", [text(j.asked.message), text("film, seconds: ${figure(given.seconds ?? 0.0)}, music: ${given.music ?? "none"}"), text(made.source)])?
+    if made.cards.is_empty() { return "Nobody has seen this yet.${if made.said == "" { "" } else { "\n${made.said}" }}" }
+    run("DELETE FROM files WHERE message = ? AND name LIKE '${CARD}card-%$MADE'", [text(j.asked.message)])?
+    for name in made.used { run("DELETE FROM files WHERE message = ? AND name = ?", [text(j.asked.message), text("$name$MADE")])? }
+    for f in made.cards { kept_file(j, f, CARD)? }
+    "The film appears below your answer: ${made.said}\nIf something in it still bothers you, correct it with swap and film it once more. Otherwise your answer is now one line of at most ten words that hands it over, like a friend does, with nothing about how it was made."
 }
 
 pub fn run_code(j: Job, given: Input) -> str needs { Store, World } fails { Broken, Trouble } {

@@ -28,7 +28,7 @@ TALL = 1.08
 SAID_FIRST, SAID_LAST = 2_500, 6_000
 MOST_HEARD = 4_000_000
 MOMENTS = 9
-PATIENCE = {'python': 90, 'typst': 20, 'latex': 40, 'html': 110}
+PATIENCE = {'python': 90, 'typst': 20, 'latex': 40, 'html': 100, 'film': 278}
 PACKAGES = {folder.name: next(folder.iterdir()).name for folder in pathlib.Path(os.environ['TYPST_PACKAGE_CACHE_PATH'], 'preview').iterdir()}
 
 
@@ -266,6 +266,17 @@ def html(job):
     return {'failed': False, 'said': '\n'.join(json.loads(said.strip().splitlines()[-1])), 'cards': [packed(card)], 'files': [], 'pages': 1, 'used': named(job['text']), 'looks': looks([look if look.exists() else card])}
 
 
+def film(job):
+    shutil.rmtree(OUT, ignore_errors=True)
+    OUT.mkdir()
+    pathlib.Path('/tmp/job.json').write_text(json.dumps(job))
+    code, said = run([sys.executable, str(DESK / 'browse.py')], PATIENCE['film'])
+    card, told = next(OUT.glob('card-1.*'), None), said.strip().splitlines()
+    if code is None or code or not (card or (OUT / 'draft').exists()):
+        raise Wrong('It took too long: fewer seconds, or something lighter to draw' if code is None else '\n'.join(told)[-2_500:])
+    return {'failed': False, 'said': '\n'.join(json.loads(told[-1])), 'cards': [packed(card)] if card else [], 'files': [], 'pages': 0, 'source': pathlib.Path('/tmp/film.html').read_text(), 'used': named(pathlib.Path('/tmp/film.html').read_text()), 'looks': [base64.b64encode(path.read_bytes()).decode() for path in sorted(OUT.glob('look-*.jpg'))]}
+
+
 def named(text):
     return [plain(pathlib.Path(found).with_suffix('.png').name if found.endswith('.svg') else pathlib.Path(found).name) for found in re.findall(r'[\w./-]+\.(?:png|jpe?g|gif|svg|webp)', text)]
 
@@ -311,7 +322,7 @@ def main():
     for file in job.pop('inputs', []):
         (WORK / plain(file['name'])).write_bytes(base64.b64decode(file['body']))
     try:
-        answer = {'python': python, 'page': page}[job['do']](job)
+        answer = {'python': python, 'page': page, 'film': film}[job['do']](job)
     except Wrong as wrong:
         answer = {'failed': True, 'said': str(wrong)}
     json.dump(answer, sys.stdout)

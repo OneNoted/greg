@@ -10,7 +10,7 @@ import { scripts } from './scripts.mjs'
 
 const HOME = 1
 const VERDICT = 'verdict'
-const MOST_LOOKS = 2
+const MOST_LOOKS = { run_code: 3, show_page: 2, make_video: 10 }
 const ALIKE = 3
 const SHOWN_EVERY = 1_500
 const ONCE = new Set(['create_poll', 'remember', 'web_search'])
@@ -24,6 +24,7 @@ const APIS = {
 }
 
 const LOOK = 'This is how it looks. Check it like a strict teacher: does every line, direction, angle, number and label say what is true, and is anything overlapping, cut off, too small or empty? If something is, correct it before you use it.'
+const DIRECT = 'Look at each picture as a hard art director would: would you stop scrolling for it? What is weak, empty, clumsy, crooked, crowded, unreadable, or looks like every other film? Name the two or three worst things to yourself and correct exactly those.'
 const SPEAK = 'You stopped without a word, and nobody has seen anything yet. Answer the request now with what you found, in one to three sentences and without looking anything up. If there is really nothing to say, write SILENT.'
 
 export class Ask extends DurableObject {
@@ -34,7 +35,7 @@ export class Ask extends DurableObject {
   #noted = Promise.resolve()
   #sending
   #isWarm = false
-  #looked = 0
+  #looked = {}
 
   constructor(ctx, env) {
     super(ctx, env)
@@ -175,8 +176,10 @@ export class Ask extends DurableObject {
       for (;;) {
         const outcome = await this.#greg('act', { message: start.message, call: call.id, task: call.task, name: call.code.name, arguments: JSON.stringify(args) }, tries)
         if (outcome.refused) throw Error(outcome.refused.why)
-        if (outcome.pictures?.length && ++this.#looked > MOST_LOOKS) return outcome.said ? `${outcome.said.text}\nIt is good enough now. Take it as it is and go on.` : outcome.said
-        if (outcome.said && outcome.pictures?.length) return { output: [{ type: 'text', text: `${outcome.said.text}\n${LOOK}` }, ...outcome.pictures.map(base64 => ({ type: 'image', mime: 'image/png', base64 }))] }
+        const { name } = call.code
+        this.#looked[name] = (this.#looked[name] ?? 0) + Boolean(outcome.pictures?.length)
+        if (outcome.pictures?.length && this.#looked[name] > (MOST_LOOKS[name] ?? 2)) return outcome.said ? `${outcome.said.text}\nIt is good enough now. Take it as it is and go on.` : outcome.said
+        if (outcome.said && outcome.pictures?.length) return { output: [{ type: 'text', text: `${outcome.said.text}\n${name === 'make_video' ? DIRECT : LOOK}` }, ...outcome.pictures.map(base64 => ({ type: 'image', mime: base64.startsWith('/9j/') ? 'image/jpeg' : 'image/png', base64 }))] }
         if (outcome.said) return outcome.said.text
         ask({ sleep: { until: outcome.wait.until, signals: [{ signal: VERDICT, key: call.id }] } })
       }
@@ -189,6 +192,7 @@ export class Ask extends DurableObject {
     await agent.submit({ furnish: { at: HOME, session: 'greg', choices: { model, instructions: start.instructions + start.about_here, thinking: start.thinking, max_turns: start.turns } } })
     const { kv } = this.ctx.storage
     if (!kv.get('sent')) {
+      console.log('SENT', JSON.stringify({ rules: start.instructions.length, here: start.about_here.length, chat: (start.before ?? []).join('').length, ...Object.fromEntries([...start.opening.matchAll(/^<(\w+)>[^]*?<\/\1>$/gm)].map(([all, tag]) => [tag, all.length])), all: start.opening.length }))
       const content = [...(start.before ?? []).map(text => ({ type: 'text', text })), ...await look(this.env, start.pictures), { type: 'text', text: start.opening }]
       await agent.submit({ send: { to: HOME, sending: { request: start.message, what: { input: { input: { content } } } } } })
       kv.put('sent', true)

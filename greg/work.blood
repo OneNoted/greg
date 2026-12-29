@@ -9,7 +9,7 @@ priv const STILL_MEANT_MS: u64 = 20 * MINUTE_MS
 priv const LONGEST_STEPS: u64 = 4_000
 
 priv fn may_be_kept(j: Job, name: str, given: Input) -> bool {
-    if !(name is "find_person" | "stats" | "season" | "captures" | "territory" | "wynnbuilder" | "wiki" | "react" | "search_messages" | "read_messages" | "web_search" | "list_channels" | "show_page" | "run_code") { return false }
+    if !(name is "find_person" | "stats" | "season" | "captures" | "territory" | "wynnbuilder" | "wiki" | "react" | "search_messages" | "read_messages" | "web_search" | "list_channels" | "show_page" | "run_code" | "make_video") { return false }
     (given.server ?? "") == "" || (given.server ?? "") == j.asked.server
 }
 
@@ -24,7 +24,7 @@ pub fn keep_source(j: Job, name: str, given: Input) needs { Store } fails { Brok
     run("INSERT OR REPLACE INTO shown (message, kind, source) VALUES (?, ?, ?)", [text(j.asked.message), text("${if name == "show_page" { page_kind(given) } else if given.kind is .Some(k) { k.clone() } else { "python" }}${if given.seconds is .Some(s) && s > 0.0 { ", seconds: $s" } else { "" }}"), text(given.text ?? "")])?
 }
 
-pub struct Source { pub kind: str, pub source: str }
+pub struct Source { pub message: str, pub kind: str, pub source: str }
 
 pub fn sources_of(replied: Option<Quoted>, me: str, place: str, since: u64, now: u64) -> Vec<Source> needs { Store } fails { Broken } {
     let message: str = ""
@@ -35,7 +35,7 @@ pub fn sources_of(replied: Option<Quoted>, me: str, place: str, since: u64, now:
         for r in Store.rows("SELECT message FROM work WHERE place = ? AND at > ? AND answer <> '' ORDER BY at DESC LIMIT 1", [text(place), int(now.saturating_sub(STILL_MEANT_MS))])? { message = r.text(0) }
     }
     if (std.num.parse_u64(message) ?? 0) <= since { return [] }
-    [Source { kind: r.text(0), source: r.text(1) } for r in Store.rows("SELECT kind, source FROM shown JOIN work ON work.message = shown.message WHERE shown.message = ? AND place = ?", [text(message), text(place)])?]
+    [Source { message: message.clone(), kind: r.text(0), source: r.text(1) } for r in Store.rows("SELECT kind, source FROM shown JOIN work ON work.message = shown.message WHERE shown.message = ? AND place = ?", [text(message), text(place)])?]
 }
 
 pub fn close_work(message: str, place: str, answer: str) needs { Store } fails { Broken } { run("UPDATE work SET answer = ? WHERE message = ? AND place = ?", [text(answer), text(message), text(place)])? }

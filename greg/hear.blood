@@ -91,7 +91,7 @@ pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> ne
     let since_mine = fresh_since("fresh")?
     recent = recent.filter({ q =>
         let at = std.num.parse_u64(q.id) ?? 0
-        at > since && (q.author.id != me || at > since_mine)
+        at > since && (q.author.id != me || at > since_mine && !q.content.starts_with("-# "))
     })
     let about: Option<Quoted> = .None
     let above: Vec<Quoted> = []
@@ -128,6 +128,7 @@ pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> ne
     let about_here = about_server(p.server, p.here, who.id)?
     let scene = Scene { made: sources_of(m.referenced_message, me, m.channel_id, std.num.max(since, since_mine), now)?, rules: rules_of(server)?, runs_him, reminder: reminder(s.persona), season: running_season()?, has_ranks, work, past, games, about, above, place: p, m: heard, question, me: me.clone(), recent, others, unpinged: [u.id.clone() for u in people if wants_no_pings(u.id)?], soul: soul_of(who.id)?, own: facts_about(server, who.id, open, 12)?, shared: facts_about(server, EVERYONE, open, 12)?, powers: if allowed.moderation { powers } else { powers & ~MODERATES } }
     let seen = pictures(scene.m, scene.about, scene.recent, me)
+    for one in scene.made { if one.kind.starts_with("film") { run("UPDATE asks SET details = json_set(details, '$$.made', ?) WHERE message = ?", [text(one.message), text(m.id)])? } }
     let told = opening(scene)
     .Some(Start { pictures: seen, message: m.id.clone(), model, user: who.id.clone(), instructions: "$INSTRUCTIONS\n    - You run on ${model.name}. If somebody talks about your brothers, your family or your makers, they mean other models and the company that makes them.\n\n$SLANG\n\n$WYNNCRAFT${voice(s.persona)}", about_here, before: told.before, opening: told.rest, tools: tools(s, Allowed { moderation: true, scripts: allowed.scripts }, SEND | SEND_POLLS | MODERATES), turns: s.turns, scripts: allowed.scripts, context: s.context * 1_000, output: ANSWER_TOKENS, thinking: s.thinking.clone() })
 }

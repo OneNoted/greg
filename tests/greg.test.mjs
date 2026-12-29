@@ -61,7 +61,7 @@ test('he sums up the chat and pings nobody', async () => {
   assert.match(seen(), /Mod: the deploy broke/)
   assert.match(seen(), /<asker>Ada \(@ada, id 100000000000000002\)/)
   assert.ok(!seen().includes('DNS </messages>'))
-  assert.deepEqual([town.asked[0].model, town.asked[0].max_tokens], ['claude-haiku-5-5', 16000])
+  assert.deepEqual([town.asked[0].model, town.asked[0].max_tokens], ['claude-haiku-5-5', 32000])
   assert.ok(!seen().includes('discord-secret'))
 })
 
@@ -78,7 +78,7 @@ test('the panel changes him while he runs', async () => {
   town.script.push([['list_channels', {}]], 'Luna here.')
   town.ask(ADA, 'who are you?')
   assert.equal((await answered(0)).content, 'Luna here.')
-  assert.deepEqual([town.asked[0].model, town.asked[0].max_output_tokens], ['gpt-6-luna', 16000])
+  assert.deepEqual([town.asked[0].model, town.asked[0].max_output_tokens], ['gpt-6-luna', 32000])
   assert.match((await town.press(OWNER, 'g:model', ['gpt-99'])).text, /don't know the model/)
   await town.press(OWNER, 'g:model', ['anthropic/claude-haiku-5-5'])
   assert.match((await town.press(OWNER, 'g:voice', ['own'])).text, /"type":9/)
@@ -1104,6 +1104,31 @@ test('he neither makes nor blesses an illegal build', async () => {
   assert.match(seen(), /NOT LEGAL, it can't be worn like this:.{1,6}- Coral and Moon are both/)
   assert.match(seen(), /LEGAL: it can be worn.*intelligence 55 assigned, 60 in all.*115 of 200 used/)
 })
+test('he makes a film in rounds, and goes on with it later', async () => {
+  const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  const photo = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/2wBDARUXFx4aHjshITt8U0ZTfHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHz/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDKooorzz7A/9k='
+  const at = town.jobs.length
+  const made = [{ said: 'At 2.0 s “hey” is cut off', looks: [photo, pixel], source: '<h1>one</h1>' }, { failed: true, said: 'swap: “two” is in the page 0 times' }, { said: '8.0 s, 60 frames a second', looks: [pixel], source: '<h1>two</h1>', cards: [{ name: 'card-1.mp4', body: btoa('film') }] }, { said: 'fine', looks: [pixel], source: '<h1>three</h1>', cards: [{ name: 'card-1.mp4', body: btoa('film') }] }]
+  town.work = job => {
+    town.jobs.push(job)
+    return { ms: 900, ...made.shift() }
+  }
+  town.script.push([['make_video', { text: '<h1>one</h1>', seconds: 8, look: ['0', '2'], music: 'Bright' }]], [['make_video', { swap: ['two', 'three'], seconds: 8, look: ['2'] }]], [['make_video', { swap: ['one', 'two'], seconds: 8, music: 'bright' }]], 'there you go, aj.')
+  const question = town.ask(ADA, 'make a film for aj')
+  const post = await town.until(() => town.posts().find(({ components }) => components), 'a film')
+  assert.deepEqual(post.components.map(({ type, content, items }) => [type, content ?? items[0].media.url]), [[10, 'there you go, aj.'], [12, 'attachment://greg-card-1.mp4']])
+  assert.deepEqual(town.jobs.slice(at).map(({ do: what, text, swap, look, music, earlier }) => [what, text, swap.length, look.length, music, earlier]), [['film', '<h1>one</h1>', 0, 2, 'bright', ''], ['film', '', 2, 1, '', ''], ['film', '', 2, 0, 'bright', '']])
+  assert.match(seen(), /Nobody has seen this yet.{1,6}At 2\.0 s “hey” is cut off/)
+  assert.match(seen(), /It didn't work:.{1,6}swap: “two” is in the page 0 times/)
+  assert.match(JSON.stringify(town.asked.at(-1).messages), /hard art director.*?"type":"image".{1,80}image\/jpeg/s)
+  await town.until(() => town.rested.includes(question.id + '-desk'), 'the workshop closes')
+  town.script.push([['make_video', { swap: ['two', 'three'], seconds: 8 }]], 'better now.')
+  town.ask(ADA, 'make the end stronger')
+  await town.until(() => town.posts().filter(({ components }) => components).length === 2, 'a second film')
+  assert.equal(town.jobs.at(-1).earlier, '<h1>two</h1>')
+  assert.match(JSON.stringify(town.asked.at(-1).messages), /<made_before>\\nfilm, seconds: 8, music: bright:\\n<h1>two<\/h1>/)
+})
+
 test('he knows the map', async () => {
   town.script.push([['territory', { name: 'cath harbor' }], ['territory', { name: 'seq' }], ['territory', { name: 'atlantis' }], ['show_map', {}]], '2 conns.')
   town.ask(ADA, 'how many cons and ext does cath harbour have')

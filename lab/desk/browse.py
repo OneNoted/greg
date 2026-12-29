@@ -13,16 +13,16 @@ WEB = pathlib.Path('/desk/web')
 MODULES = WEB / 'node_modules'
 WORK = pathlib.Path('/work')
 OUT = pathlib.Path('/tmp/out')
-GIF, MP4 = 15, 24
+GIF = 15
 LONGEST_GIF = 8
-LONGEST = 30
 TALLEST = 2400
 BIGGEST = 7_000_000
 BASE = '<style>:root{color-scheme:dark}*{box-sizing:border-box}html{background:#14121f}body{margin:0;color:#f2f0fb;font-family:Inter,"Noto Color Emoji",sans-serif}</style>'
 STEP = 'ms => window.__step(ms)'
-PATIENCE = 75
+PATIENCE = 60
 job = json.loads(pathlib.Path('/tmp/job.json').read_text())
 told = []
+ARGUMENTS = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--force-color-profile=srgb']
 
 
 def module(path, is_esm=False):
@@ -70,54 +70,43 @@ def serve(route):
     route.fulfill(status=200, content_type=mimetypes.guess_type(file.name)[0] or 'text/javascript', body=file.read_bytes(), headers={'access-control-allow-origin': '*'})
 
 
-def sound(text):
-    named = re.search(r'<audio[^>]*?\ssrc=["\']?([^"\'\s>]+)', text, re.I)
-    file = (WORK / pathlib.Path(named[1]).name) if named else None
-    if named and not file.is_file():
-        told.append(f'There is no {file.name}, so it has no sound. Make it with run_code first')
-    return file if named and file.is_file() else None
-
-
-def film(page, seconds, height, track):
-    is_gif = seconds <= LONGEST_GIF and not track
-    rate = GIF if is_gif else MP4
+def loop(page, seconds, height):
     frames = OUT / 'frames'
     frames.mkdir()
     until = time.monotonic() + PATIENCE
-    for at in range(int(seconds * rate)):
+    for at in range(int(seconds * GIF)):
         page.screenshot(path=frames / f'{at:04}.jpg', type='jpeg', quality=95, clip={'x': 0, 'y': 0, 'width': page.viewport_size['width'], 'height': height})
-        page.evaluate(STEP, 1000 / rate)
+        page.evaluate(STEP, 1000 / GIF)
         if time.monotonic() > until:
-            told.append(f'It draws so slowly that only the first {(at + 1) / rate:.1f} seconds are filmed. Make it lighter')
+            told.append(f'It draws so slowly that only the first {(at + 1) / GIF:.1f} seconds are filmed. Make it lighter')
             break
-    source = ['ffmpeg', '-y', '-loglevel', 'error', '-framerate', str(rate), '-i', str(frames / '%04d.jpg')]
-    if is_gif:
-        for width, colours in ((800, 160), (640, 128), (480, 96)):
-            subprocess.run([*source, '-vf', f"scale='min({width},iw)':-2:flags=lanczos,split[a][b];[a]palettegen=max_colors={colours}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle", str(OUT / 'card-1.gif')], check=True)
-            if (OUT / 'card-1.gif').stat().st_size < BIGGEST:
-                break
-    else:
-        for quality in (19, 26, 33):
-            subprocess.run([*source, *(['-i', str(track), '-af', 'apad', '-c:a', 'aac', '-b:a', '128k', '-shortest'] if track else []), '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', str(quality), '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(OUT / 'card-1.mp4')], check=True)
-            if (OUT / 'card-1.mp4').stat().st_size < BIGGEST:
-                break
+    source = ['ffmpeg', '-y', '-loglevel', 'error', '-framerate', str(GIF), '-i', str(frames / '%04d.jpg')]
+    for width, colours in ((800, 160), (640, 128), (480, 96)):
+        subprocess.run([*source, '-vf', f"scale='min({width},iw)':-2:flags=lanczos,split[a][b];[a]palettegen=max_colors={colours}:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle", str(OUT / 'card-1.gif')], check=True)
+        if (OUT / 'card-1.gif').stat().st_size < BIGGEST:
+            break
     last = len(list(frames.iterdir())) - 1
-    across, count = (2, 4) if is_gif else (3, 9)
-    picks = '+'.join(f'eq(n,{last * at // (count - 1)})' for at in range(count))
-    subprocess.run([*source, '-vf', f"select='{picks}',scale={440 if is_gif else 480}:-2,tile={across}x{across}:padding=6", '-frames:v', '1', '-vsync', '0', str(OUT / 'look.png')], check=True)
+    subprocess.run([*source, '-vf', f"select='eq(n,0)+eq(n,{last // 3})+eq(n,{last * 2 // 3})+eq(n,{last})',scale=440:-2,tile=2x2:padding=6", '-frames:v', '1', '-vsync', '0', str(OUT / 'look.png')], check=True)
 
 
 with sync_playwright() as playwright:
+    if job['do'] == 'film':
+        import film
+        if len(sys.argv) > 1:
+            film.part(playwright, job, serve, int(sys.argv[1]), int(sys.argv[2]), *map(float, sys.argv[3:6]))
+            sys.exit(0)
+        film.make(playwright, job, serve, told)
+        print(json.dumps(list(dict.fromkeys(told))[:10]))
+        sys.exit(0)
     MAP = '<script type="importmap">' + json.dumps({'imports': {'three': 'https://unpkg.com/three/build/three.module.js', 'three/addons/': 'https://unpkg.com/three/examples/jsm/', 'three/examples/jsm/': 'https://unpkg.com/three/examples/jsm/', **{name: f'https://local/{name}' for name in ('d3', 'mermaid', 'katex', 'p5', 'roughjs', 'gsap', 'chart.js', 'chart.js/auto')}}}) + '</script>'
     base = BASE + ('' if 'importmap' in job['text'] else MAP)
     text = job['text'] if re.search(r'<(body|html|!doctype)', job['text'], re.I) else f'<body>{job["text"]}</body>'
     wide = re.search(r'<meta[^>]+viewport[^>]+width=(\d+)', text)
     width = max(320, min(1600, int(wide[1]))) if wide else 800
-    seconds = min(LONGEST, max(0, float(job.get('seconds') or 0)))
-    track = sound(text) if seconds else None
+    seconds = min(LONGEST_GIF, max(0, float(job.get('seconds') or 0)))
     head = re.search(r'<head[^>]*>', text, re.I)
     (WORK / '.page.html').write_text(text[:head.end()] + base + text[head.end():] if head else re.sub(r'(<html[^>]*>)?', lambda found: (found[1] or '') + base, text, count=1) if text.lstrip().lower().startswith('<html') else ('<!doctype html><meta charset="utf-8">' + base + re.sub(r'<!doctype[^>]*>', '', text, flags=re.I)))
-    browser = playwright.chromium.launch(args=['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--force-color-profile=srgb'])
+    browser = playwright.chromium.launch(args=ARGUMENTS)
     page = browser.new_page(viewport={'width': width, 'height': round(width * 0.625)}, device_scale_factor=1 if seconds else max(1, min(2, 1600 / width)))
     page.set_default_timeout(20_000)
     page.on('pageerror', lambda error: told.append(str(error)[:300]))
@@ -134,7 +123,7 @@ with sync_playwright() as playwright:
         page.wait_for_timeout(900)
     height = min(TALLEST, max(120, page.evaluate('Math.ceil(Math.max(document.body.getBoundingClientRect().bottom, document.body.scrollHeight))')))
     if seconds:
-        film(page, seconds, height, track)
+        loop(page, seconds, height)
     else:
         page.screenshot(path=OUT / 'card-1.png', full_page=True, clip={'x': 0, 'y': 0, 'width': width, 'height': height})
     browser.close()
