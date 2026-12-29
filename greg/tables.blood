@@ -14,7 +14,7 @@ priv struct Chart { title: str, note: str, kind: str, series: Vec<str>, rows: Ve
 priv struct Period { from: u64, to: u64, first: str, last: str, said: str }
 
 priv const MOST_ROWS: u64 = 25
-priv const MOST_LINES: u64 = 150
+priv const MOST_LINES: u64 = 450
 priv const MOST_NAMES: u64 = 6
 priv const MOST_FILES: u64 = 3
 priv const MOST_TOLD: u64 = 40
@@ -38,11 +38,11 @@ priv fn figure(v: f64) -> str {
     if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
 }
 
-priv fn listed_names(name: Option<str>, otherwise: str) -> Vec<str> {
+priv fn listed_names(name: Option<str>, otherwise: str, most: u64 = MOST_NAMES) -> Vec<str> {
     let out: Vec<str> = []
     for part in (name ?? "").split(",") {
         let one = clipped(part.trim(), 60)
-        if one != "" && !out.contains(one) && out.len() < MOST_NAMES { out.push(one) }
+        if one != "" && !out.contains(one) && out.len() < most { out.push(one) }
     }
     if out.is_empty() && otherwise != "" { out.push(otherwise.clone()) }
     out

@@ -9,7 +9,7 @@ priv const NANO_A_MS: u64 = 60
 priv const UNTIL_ASLEEP_MS: u64 = 60_000
 
 @derive(std.Json)
-priv struct Task { @std.Json(rename: "do") what: str, message: str, at: str, text: str, title: str, kind: str, seconds: f64, people: Vec<str> }
+priv struct Task { @std.Json(rename: "do") what: str, message: str, at: str, text: str, title: str, kind: str, seconds: f64, people: Vec<str>, show: Option<Vec<str>> }
 
 @derive(std.Json)
 priv struct Made { failed: bool = false, said: str = "", cards: Vec<File> = [], files: Vec<File> = [], pages: u64 = 0, used: Vec<str> = [], ms: u64 = 0, views: Vec<str> = [] }
@@ -17,7 +17,7 @@ priv struct Made { failed: bool = false, said: str = "", cards: Vec<File> = [], 
 priv fn sent_to_lab(j: Job, what: str, given: Input, kind: str) -> Made needs { Store, World } fails { Broken, Trouble } {
     let people = given.people.filter({ id => is_id(id) })
     people.truncate(MOST_FACES_USED)
-    let task = Task { what: what.clone(), message: j.asked.message.clone(), at: j.at.clone(), seconds: given.seconds ?? 0.0, people, text: said_of(given.text, "text", LONGEST_SOURCE)?, title: clipped((given.title ?? "").trim(), 100), kind: kind.clone() }
+    let task = Task { what: what.clone(), message: j.asked.message.clone(), at: j.at.clone(), seconds: given.seconds ?? 0.0, people, text: said_of(given.text, "text", LONGEST_SOURCE)?, title: clipped((given.title ?? "").trim(), 100), kind: kind.clone(), show: given.show.clone() }
     let reply = one(Call { to: "lab", path: j.asked.message.clone(), body: std.json.encode(task) })
     let made = std.json.decode<Made>(reply.body) catch { std.json.Bad { .. } => fail Trouble { why: "The machine for this did not start just now. Do it without" } }
     add_cost(j.asked.message, NANO_A_MS * (made.ms + UNTIL_ASLEEP_MS))?

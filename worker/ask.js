@@ -11,6 +11,8 @@ import { scripts } from './scripts.mjs'
 const HOME = 1
 const VERDICT = 'verdict'
 const MOST_LOOKS = 2
+const ALIKE = 3
+const SHOWN_EVERY = 1_500
 const ONCE = new Set(['create_poll', 'remember', 'web_search'])
 const TRIES = 7
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -27,9 +29,12 @@ const SPEAK = 'You stopped without a word, and nobody has seen anything yet. Ans
 export class Ask extends DurableObject {
   #steps = []
   #isBehind = false
+  #isShowing = false
+  #isOver = false
+  #noted = Promise.resolve()
+  #sending
   #isWarm = false
   #looked = 0
-  #showing
 
   constructor(ctx, env) {
     super(ctx, env)
@@ -43,6 +48,7 @@ export class Ask extends DurableObject {
 
   async #break(start, error) {
     console.error('An answer broke off', String(error?.message ?? error).slice(0, 300))
+    await this.#quiet()
     await this.#greg('finish', { message: start.message, uncounted: 1, why: 'something broke' }).catch(() => {})
     await this.#close()
   }
@@ -115,17 +121,37 @@ export class Ask extends DurableObject {
   }
 
   #show(start, name, args) {
-    this.#showing = (this.#showing ?? Promise.resolve()).then(async () => {
-      const [last] = await this.#latest()
-      const thought = (last?.blocks ?? []).filter(({ type }) => type === 'thinking').map(({ text }) => text).join(' ').trim()
-      if (thought && !this.#steps.some(step => step.thought === thought)) this.#steps.push({ thought })
-      this.#steps.push({ name, arguments: JSON.stringify(args) })
-      this.#isBehind = true
-    }).then(async () => {
-      if (!this.#isBehind) return
-      this.#isBehind = false
-      await this.#greg('show', { message: start.message, steps: this.#steps.slice(-12) }, 1)
-    }).catch(error => console.warn('Could not show the work', String(error?.message ?? error).slice(0, 200)))
+    const report = error => console.warn('Could not show the work', String(error?.message ?? error).slice(0, 200))
+    this.#noted = this.#noted.then(() => this.#note(name, JSON.stringify(args))).catch(report)
+    this.#noted.then(() => this.#keepShowing(start.message)).catch(report)
+  }
+
+  async #note(name, given) {
+    const [last] = await this.#latest()
+    const thought = (last?.blocks ?? []).filter(({ type }) => type === 'thinking').map(({ text }) => text).join(' ').trim()
+    if (thought && !this.#steps.some(step => step.thought === thought)) this.#steps.push({ thought })
+    const alike = this.#steps.slice(-ALIKE)
+    if (alike.length === ALIKE && alike.every(step => step.name === name)) Object.assign(alike.at(-1), { arguments: given, more: alike.at(-1).more + 1 })
+    else this.#steps.push({ name, arguments: given, more: 0 })
+    this.#isBehind = true
+  }
+
+  async #keepShowing(message) {
+    if (this.#isShowing) return
+    this.#isShowing = true
+    try {
+      while (this.#isBehind && !this.#isOver) {
+        this.#isBehind = false
+        this.#sending = this.#greg('show', { message, steps: this.#steps.slice(-12) }, 1)
+        await this.#sending
+        await pause(SHOWN_EVERY)
+      }
+    } finally { this.#isShowing = false }
+  }
+
+  async #quiet() {
+    this.#isOver = true
+    await this.#sending?.catch(() => {})
   }
 
   async #said() {
@@ -175,7 +201,7 @@ export class Ask extends DurableObject {
       await agent.wait({ rest: { conversation: HOME } })
       said = await this.#said()
     }
-    await this.#showing
+    await this.#quiet()
     const { models, uncounted } = read(await agent.spending())
     const sum = of => Object.values(models).reduce((all, one) => all + of(one), 0)
     const cost = Math.ceil(sum(({ cost }) => cost) / 1_000)

@@ -27,6 +27,22 @@ priv fn spenders(column: str, since: u64, names: Map<str, str>) -> str needs { S
     std.text.join(["- ${if column == "user" { "<@${r.text(0)}>" } else { quiet(names.get_cloned(r.text(0)) ?? r.text(0)) }}: ${in_cents_short(r.count(1))} for ${r.count(2)}" for r in rows], "\n")
 }
 
+@derive(std.Json)
+priv struct Hosted { name: str, cost: u64 }
+
+@derive(std.Json)
+priv struct Hosting { since: u64, plan: u64, parts: Vec<Hosted> = [] }
+
+priv fn hosting_told() -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT value FROM kept WHERE key = 'hosting'", [])?
+    if rows.is_empty() { return "" }
+    let h = std.json.decode<Hosting>(rows[0].text(0)) catch { std.json.Bad { .. } => return "" }
+    let used: u64 = 0
+    for p in h.parts { used += p.cost }
+    let list = std.text.join(["${in_cents_short(p.cost)} for ${p.name}" for p in h.parts], ", ")
+    "**Cloudflare** ${in_cents_short(h.plan + used)} since <t:${h.since / 1_000}:D>\n${in_cents_short(h.plan)} a month for the plan, ${if h.parts.is_empty() { "and nothing on top of it yet" } else { "and on top of it $list" }}. Other projects on the account share it, and it comes a day late"
+}
+
 pub fn usage_page(span: str, names: Map<str, str>, now: u64) -> str needs { Store } fails { Broken } {
     let today = now - now % DAY_MS
     let since = match span { "week" => today - 6 * DAY_MS, "month" => month_start(now), _ => today }
@@ -47,6 +63,8 @@ pub fn usage_page(span: str, names: Map<str, str>, now: u64) -> str needs { Stor
     if kinds.is_empty() { parts.push(words("Tokens are counted from now on.")) } else {
         parts.push(words("${std.text.join([tokens_told(k) for k in kinds], "\n")}\n**The rest** ${in_cents_short(all.saturating_sub(known))}, the guard${if first > since { ", and all from before <t:${first / 1_000}:f>, when I began to count tokens" } else { "" }}"))
     }
+    let hosting = hosting_told()?
+    if hosting != "" { parts.push(words(hosting)) }
     parts.push(line_between())
     let days = Store.rows("SELECT at / $DAY_MS, sum(cost + held), sum(state = 'done') FROM asks WHERE at >= ? GROUP BY 1 ORDER BY 1 DESC", [int(today - (DAYS_SHOWN - 1) * DAY_MS)])?
     let most: u64 = 1

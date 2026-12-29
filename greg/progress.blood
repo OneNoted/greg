@@ -1,7 +1,7 @@
 namespace greg
 
 @derive(std.Json)
-pub struct Step { pub thought: str = "", pub name: str = "", pub arguments: str = "" }
+pub struct Step { pub thought: str = "", pub name: str = "", pub arguments: str = "", pub more: u64 = 0 }
 
 @derive(std.Json)
 pub struct Working { pub message: str, pub steps: Vec<Step> = [] }
@@ -50,14 +50,14 @@ pub fn told_step(s: Step) -> str {
         "captures" => "🗺️ going through the captures${if (given.guild ?? given.territory ?? "") == "" { "" } else { " of ${plain(given.guild ?? given.territory ?? "")}" }}",
         "wiki" => "📖 reading the wiki about “${plain(given.query ?? "")}”",
         "wynnbuilder" => match (given.what ?? "") { "read" => "🛠️ taking the build apart", "solve" => "🛠️ working out the best gear", "make" => "🛠️ putting a build together", _ => "🛠️ going through the gear" },
-        "territory" => "🗺️ checking $name on the map",
+        "territory" => if name == "" { "🗺️ comparing all territories" } else { "🗺️ checking $name on the map" },
         "show_map" => "🗺️ getting the map",
         "search_messages" => if (given.query ?? "") == "" { "🔎 searching old messages" } else { "🔎 searching messages for “${plain(given.query ?? "")}”" },
         "read_messages" | "who_reacted" => "📜 reading back",
         "read_audit_log" => "📋 going through the audit log",
         "web_search" => "🌐 searching the web for “${plain(given.query ?? "")}”",
-        "show_page" => if given.kind == .Some("html") { "🎨 designing it" } else { "📄 writing it up and having it checked" },
-        "run_code" => if given.kind == .Some("lean") { "🧮 checking the proof in Lean" } else { "🧮 working it out in Python" },
+        "show_page" => if given.kind == .Some("html") { if (given.seconds ?? 0.0) > 0.0 { "🎬 filming it" } else { "🎨 designing it" } } else { "📄 writing it up and having it checked" },
+        "run_code" => if given.kind == .Some("lean") { "🧮 checking the proof in Lean" } else if (given.show ?? []).any({ file => file.ends_with(".mp4") || file.ends_with(".gif") }) { "🎬 making the video" } else { "🧮 working it out in Python" },
         "draw_chart" => "🖌️ drawing it",
         "attach_file" => "📝 writing it up",
         _ => "",
@@ -78,7 +78,8 @@ pub fn show_work(w: Working) needs { Store, World } fails { Broken } {
     let lines: Vec<str> = []
     for s in w.steps {
         if hides_thoughts && s.thought != "" { continue }
-        let said = told_step(s)
+        let step = told_step(s)
+        let said = if step == "" || s.more == 0 { step } else { "$step, and ${s.more} more like it" }
         if said != "" && !lines.contains(said) { lines.push(said) }
     }
     if lines.is_empty() { return }

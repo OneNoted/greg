@@ -16,15 +16,19 @@ OUT = pathlib.Path('/tmp/out')
 OWN = {pathlib.Path('/tmp', name) for name in ('code.py', 'said', 'job.json', 'look.png')}
 SCRAPS = {'partial_movie_files', 'Tex', 'texts', '__pycache__'}
 PICTURES = {'.png', '.jpg', '.jpeg', '.gif', '.webp'}
+VIDEOS = {'.mp4', '.webm'}
 ALLOWED = PICTURES | {'.mp4', '.webm', '.mp3', '.wav', '.ogg', '.pdf', '.svg', '.csv', '.txt', '.md', '.json', '.html', '.py', '.tex', '.typ', '.lean', '.pgn'}
 MOST_FILES = 8
+MOST_NAMED = 12
 MOST_CARDS = 8
 MOST_PICTURE = 2_500_000
 MOST_BYTES = 8_000_000
 MOST_LOOKS = 2
 TALL = 1.08
-MOST_SAID = 12_000
-PATIENCE = {'python': 90, 'typst': 20, 'latex': 40, 'html': 100}
+SAID_FIRST, SAID_LAST = 2_500, 6_000
+MOST_HEARD = 4_000_000
+MOMENTS = 9
+PATIENCE = {'python': 90, 'typst': 20, 'latex': 40, 'html': 110}
 PACKAGES = {folder.name: next(folder.iterdir()).name for folder in pathlib.Path(os.environ['TYPST_PACKAGE_CACHE_PATH'], 'preview').iterdir()}
 
 
@@ -45,10 +49,10 @@ def run(command, patience, where=WORK, stdin=None):
         except ProcessLookupError:
             pass
         process.wait()
-        size = said.seek(0, 2)
-        said.seek(0)
-        text = said.read(MOST_SAID).decode(errors='replace')
-    return code, text + (f'\n(cut, {size} bytes in all)' if size > MOST_SAID else '')
+        said.seek(max(0, said.seek(0, 2) - MOST_HEARD))
+        text = '\n'.join(line.rstrip('\r').rsplit('\r', 1)[-1] for line in said.read().decode(errors='replace').split('\n'))
+    left_out = len(text) - SAID_FIRST - SAID_LAST
+    return code, text if left_out <= 0 else f'{text[:SAID_FIRST]}\n({left_out} characters left out here)\n{text[-SAID_LAST:]}'
 
 
 def seen():
@@ -83,15 +87,31 @@ def packed(path):
     return {'name': plain(path.name), 'body': base64.b64encode(path.read_bytes()).decode()}
 
 
+def moments(video):
+    sheet = pathlib.Path('/tmp', f'{video.stem}.moments.png')
+    lasts = float(run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(video)], 10)[1])
+    code, said = run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(video), '-vf', f'fps={MOMENTS / lasts:.5f},scale=480:-2,tile=3x3:padding=6', '-frames:v', '1', str(sheet)], 30)
+    if code:
+        raise Wrong(said)
+    return sheet
+
+
 def looks(paths):
     from PIL import Image
     seen_so = []
-    for path in [path for path in paths if path.suffix.lower() in PICTURES][:MOST_LOOKS]:
-        with Image.open(path) as picture:
+    for path in [path for path in paths if path.suffix.lower() in PICTURES | VIDEOS][:MOST_LOOKS]:
+        is_video = path.suffix.lower() in VIDEOS
+        try:
+            still = moments(path) if is_video else path
+        except (Wrong, ValueError, ZeroDivisionError):
+            continue
+        with Image.open(still) as picture:
             picture.seek(getattr(picture, 'n_frames', 1) // 2)
             whole = picture.convert('RGB')
-            whole.thumbnail((1000, 1000))
+            whole.thumbnail((1460, 1460) if is_video else (1000, 1000))
             whole.save('/tmp/look.png')
+        if is_video:
+            still.unlink()
         seen_so.append(base64.b64encode(pathlib.Path('/tmp/look.png').read_bytes()).decode())
     return seen_so
 
@@ -115,22 +135,36 @@ def python(job):
     code, said = run([sys.executable, str(DESK / 'run.py')], PATIENCE['python'])
     if code is None:
         said += f'\nStopped after {PATIENCE["python"]} seconds.'
-    new = sorted((path for path, at in seen().items() if before.get(path) != at), key=lambda path: path.stat().st_mtime_ns)
+    now = seen()
+    new = sorted((path for path, at in now.items() if before.get(path) != at and path.suffix.lower() in ALLOWED and path.stat().st_size), key=lambda path: path.stat().st_mtime_ns)
+    chosen, wanted = new, job.get('show')
+    if wanted is not None:
+        by_name = {path.name: path for path in sorted(now, key=now.get)}
+        wanted = list(dict.fromkeys(pathlib.Path(name).name for name in wanted))
+        chosen = [by_name[name] for name in wanted if name in by_name]
+        missing = [name for name in wanted if name not in by_name]
+        if missing:
+            said += f'\nThere is no {" and no ".join(missing)}, so nothing of that name is attached.'
+        rest = [path.name for path in new if path not in chosen]
+        if rest:
+            said += f'\nSaved, but only you can see it: {", ".join(rest[-MOST_NAMED:])}'
     files, kept = [], []
-    for path in new:
-        if path.suffix.lower() not in ALLOWED or not path.stat().st_size:
-            continue
+    for path in chosen:
         if len(files) == MOST_FILES:
             said += f'\nOnly the first {MOST_FILES} files are kept.'
             break
         try:
             files.append(packed(path))
             kept.append(path)
-            if WORK not in path.parents:
-                shutil.copy(path, WORK / path.name)
         except Wrong as wrong:
             said += f'\n{wrong}'
-    return {'failed': code != 0, 'said': said.strip(), 'files': files, 'looks': looks(path for path in kept if path.suffix.lower() != '.svg')}
+    for path in new:
+        if WORK not in path.parents:
+            shutil.copy(path, WORK / path.name)
+    visible = [path for path in [*kept, *(path for path in reversed(new) if path not in kept)] if path.suffix.lower() != '.svg']
+    if any(path.suffix.lower() in VIDEOS for path in visible[:MOST_LOOKS]):
+        said += f'\nOf a video you see {MOMENTS} moments, from left to right and down.'
+    return {'failed': code != 0, 'said': said.strip(), 'files': files, 'looks': looks(visible)}
 
 
 def prose(text):

@@ -26,7 +26,7 @@ run_check() { blood check && blood lint; }
 run_build() { ./build.sh; }
 run_checks() { blood --slot checks build checks.main --dev -o .blood/checks && .blood/checks; }
 run_town() { bun test tests; }
-run_deploy() { bunx wrangler deploy --durable-objects-code-update-mode 'deferred 30s'; }
+run_deploy() { bunx wrangler deploy ${SECRETS:+--secrets-file "$SECRETS"} --durable-objects-code-update-mode 'deferred 30s'; }
 run_gate() {
   local secrets
   secrets=$(mktemp -p "${XDG_RUNTIME_DIR:-/tmp}")

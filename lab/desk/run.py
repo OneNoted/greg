@@ -1,4 +1,5 @@
 import ast
+import linecache
 import logging
 import pathlib
 import sys
@@ -13,7 +14,9 @@ failed = False
 sys.path[0] = '/work'
 sys.path.append('/desk')
 try:
-    tree = ast.parse(pathlib.Path('/tmp/code.py').read_text(), 'code.py')
+    source = pathlib.Path('/tmp/code.py').read_text()
+    linecache.cache['code.py'] = (len(source), None, source.splitlines(True), 'code.py')
+    tree = ast.parse(source, 'code.py')
     last = ast.Expression(tree.body.pop().value) if tree.body and isinstance(tree.body[-1], ast.Expr) else None
     scope = {'__name__': '__main__'}
     exec(compile(tree, 'code.py', 'exec'), scope)

@@ -19,6 +19,8 @@ const ODYSSEY = 'https://odyssey.notes.supply/api/v1/'
 const PICTURE_OF_MAP = 'https://map.seqwawa.com/api/live/map.png?width=1600&quality=compact'
 const MAP_FRESH = 300_000
 const STATS_FRESH = 120_000
+const HOSTS = new Set(['Workers', 'Durable Objects', 'Containers', 'Workers AI', 'Observability'])
+const PLAN = 'Workers Paid'
 const MOST_STATS = 40
 const MOST_NICKS = 2_000
 const MOST_PLACES = 25
@@ -69,6 +71,27 @@ export class Greg extends DurableObject {
     kv.put('swept', Date.now())
     this.#files.tidy()
     await this.blood.call('greg_tidy').catch(error => this.#report('tidy', error))
+    await this.#readBill().catch(error => this.#report('read the bill', error))
+  }
+
+  async #readBill() {
+    const { CLOUDFLARE_ACCOUNT: account, CLOUDFLARE_BILLING_TOKEN: token } = this.env
+    if (!account || !token) return
+    const read = async what => {
+      const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/${what}`, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(20_000) })
+      if (!response.ok) throw Error(`${what} answered ${response.status}`)
+      return (await response.json()).result ?? []
+    }
+    const [used, plans] = await Promise.all([read('billable-usage'), read('subscriptions')])
+    const nano = dollars => Math.round(dollars * 1e9)
+    const since = plans.length && used.map(({ BillingPeriodStart }) => BillingPeriodStart).sort().at(-1)
+    if (!since) return
+    const parts = {}
+    for (const { BillingPeriodStart: start, ServiceFamilyName: name, ContractedCost: cost } of used) if (start === since && HOSTS.has(name) && cost) parts[name] = (parts[name] ?? 0) + cost
+    const plan = plans.find(({ rate_plan }) => rate_plan?.public_name === PLAN)?.price ?? 0
+    const bill = { since: Date.parse(since), plan: nano(plan), parts: Object.entries(parts).sort(([, a], [, b]) => b - a).map(([name, cost]) => ({ name, cost: nano(cost) })) }
+    this.ctx.storage.sql.exec("INSERT INTO kept (key, value) VALUES ('hosting', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(bill))
+    console.log('BILL', JSON.stringify(bill))
   }
 
   warm(prefix) { this.ctx.storage.kv.put('warm', { prefix, asked: Date.now(), at: Date.now() }) }

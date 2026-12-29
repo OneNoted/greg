@@ -30,5 +30,6 @@ COPY --from=web /web/node_modules /desk/web/node_modules
 COPY --from=web /web/esm /desk/web/esm
 WORKDIR /desk
 COPY . .
+RUN mkdir -p /root/.config/manim && mv manim.cfg /root/.config/manim/
 RUN cat page.typ warm.typ > /tmp/warm.typ && typst compile /tmp/warm.typ /tmp/warm.pdf && python warm.py && rm -rf /tmp/* && mkdir -p /work
 ENTRYPOINT ["sleep", "infinity"]

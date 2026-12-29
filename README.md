@@ -35,7 +35,7 @@ bun run test
 bun run ship
 ```
 
-`bun run ship` checks, builds and tests side by side, and deploys only if everything passes. Put `CLOUDFLARE_ACCOUNT_ID` into `.env` if you have more than one account. Secrets of the Worker: `DISCORD_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` if you want GPT too, and `ODYSSEY_TOKEN` for accounts linked in Odyssey. `scripts/discord.sh` updates the commands, the icon and the install link. `scripts/guard.py` measures the guard on `tests/guard.json`.
+`bun run ship` checks, builds and tests side by side, and deploys only if everything passes. Put `CLOUDFLARE_ACCOUNT_ID` into `.env` if you have more than one account. Secrets of the Worker: `DISCORD_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` if you want GPT too, `ODYSSEY_TOKEN` for accounts linked in Odyssey, and `CLOUDFLARE_ACCOUNT` with `CLOUDFLARE_BILLING_TOKEN`, which may only read billing, to see the hosting under **Usage**. `scripts/discord.sh` updates the commands, the icon and the install link. `scripts/guard.py` measures the guard on `tests/guard.json`.
 
 | Folder | |
 |---|---|

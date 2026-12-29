@@ -440,7 +440,10 @@ test('admins see what is used and what he remembers, and can reset it', async ()
   town.ask(EVE, 'talk like a pirate')
   await answered(0)
   assert.match((await town.press(ADA, 'g:usage')).text, /Only Greg's admins/)
+  await fetch(new URL('/sweep', town.home))
   const usage = (await town.press(OWNER, 'g:usage', ['week'])).text
+  assert.match(usage, /Cloudflare\*\* \$5\.18 since <t:1798329600:D>.{1,6}\$5\.00 a month for the plan, and on top of it \$0\.18 for Containers\./)
+  assert.doesNotMatch(usage, /R2|Certificate/)
   assert.match(usage, /Answers\*\* \$0\.\d\d.{1,6}[\d.]+k tokens read: 0% from the cache, 0% put into it, 100% new/)
   assert.match(usage, /Test Town: \$/)
   assert.match(usage, new RegExp(`<@${EVE}>: `))
@@ -716,10 +719,11 @@ test('he shows a page as pictures and a PDF, and calculates', async () => {
     return { ms: 900, ...made.shift() }
   }
   town.exams = ['1. Two beams come in, but it must be one.', 'never asked']
-  town.script.push([['run_code', { text: 'print(532 / 4 / 1.33)' }]], [['show_page', { title: 'Thin films', text: '$\\foo$' }]], [['show_page', { title: 'Thin films', text: 'Two beams come in. ![](film.png)' }]], [['show_page', { title: 'Thin films', text: 'So $\\Delta = 2nt$. ![](film.png)' }]], 'there you go, two waves out of step. I also fixed step 2, where two beams came in.')
+  town.script.push([['run_code', { text: 'print(532 / 4 / 1.33)', show: ['film.png', 'data.csv'] }]], [['show_page', { title: 'Thin films', text: '$\\foo$' }]], [['show_page', { title: 'Thin films', text: 'Two beams come in. ![](film.png)' }]], [['show_page', { title: 'Thin films', text: 'So $\\Delta = 2nt$. ![](film.png)' }]], 'there you go, two waves out of step. I also fixed step 2, where two beams came in.')
   const question = town.ask(ADA, 'explain thin film interference')
   const post = await town.until(() => town.posts().find(({ components }) => components), 'a page')
   assert.deepEqual(town.jobs.slice(at).map(({ do: what, kind }) => [what, kind]), [['python', 'python'], ['page', 'markdown'], ['page', 'markdown'], ['page', 'markdown']])
+  assert.deepEqual(town.jobs.slice(at).map(({ show }) => show), [['film.png', 'data.csv'], null, null, null])
   assert.equal(town.jobs.at(-1).room, question.id + '-desk')
   await town.until(() => town.rested.includes(question.id + '-desk'), 'the workshop closes')
   assert.equal(post.flags, 1 << 15)
@@ -1111,6 +1115,19 @@ test('he knows the map', async () => {
   assert.deepEqual(town.pictures.map(([name]) => name), ['map.png'])
 })
 
+test('he ranks the whole map in one look', async () => {
+  town.script.push([['territory', {}], ['territory', { sort: '-hq', count: 2 }], ['territory', { sort: 'conns', count: 1, chart: true }], ['territory', { name: 'cath harbour, ESI, atlantis' }]], 'cath harbour.')
+  town.ask(ADA, 'what are the best hq spots on the map')
+  await answered(0)
+  assert.match(seen(), /All 6 territories\. On average hq is [\d.]+, in the middle [\d.]+\./)
+  assert.match(seen(), /Strongest HQ spots on the map, with everything around them held.{1,6}name \| hq \| hq now \| conns \| externals \| conns now \| externals now \| emeralds \| ore \| crops \| fish \| wood \| days held/)
+  assert.match(seen(), /Cathedral Harbour \[SEQ\] \| 4 \| 2\.6 \| 2 \| 4 \| 1 \| 2 \|/)
+  assert.match(seen(), /Far \[SEQ, their HQ\] \|/)
+  assert.match(seen(), /Weakest HQ spots on the map/)
+  assert.match(seen(), /Cathedral Harbour, held by Sequoia.*Empire of Sindria \[ESI\] holds \d of 6 territories\. HQ: none.*atlantis: no territory of that name/)
+  assert.deepEqual(town.pictures.map(([name]) => name), ['territories-by-conns-on-the-map.png'])
+})
+
 test('he knows who took what since 2018', async () => {
   town.script.push([['captures', { guild: 'SEQ' }], ['captures', { guild: 'seq', against: 'ESI', per: 'day', since: '2026-12-24', chart: true }], ['captures', { territory: 'cath harbor', count: 1 }], ['captures', { guild: 'SEQ', per: 'guild', sort: 'lost', season: 3 }], ['captures', { guild: 'WHO' }]], 'mostly esi.')
   town.ask(ADA, 'whom do we fight the most?')
@@ -1128,7 +1145,8 @@ test('he knows who took what since 2018', async () => {
 
 test('he shows his work, and the answer takes its place', async () => {
   town.drafts.length = 0
-  town.script.push([['find_person', { name: 'evelyn' }]], [['stats', { what: 'progress', name: 'Evelyn', days: 30 }]], 'busy.')
+  const slowly = said => () => new Promise(resolve => setTimeout(resolve, 1_800, said))
+  town.script.push([['find_person', { name: 'evelyn' }]], [['stats', { what: 'progress', name: 'Evelyn', days: 30 }]], slowly('busy.'))
   town.ask(ADA, 'what is eve up to?')
   const post = await answered(0)
   assert.equal(post.content, 'busy.')
@@ -1145,6 +1163,19 @@ test('he shows his work, and the answer takes its place', async () => {
   town.ask(ADA, 'hi')
   await answered(2)
   assert.equal(town.drafts.length, 1)
+})
+
+test('a long row of look-ups never holds the answer up', async () => {
+  town.drafts.length = 0
+  town.script.push(Array.from({ length: 40 }, () => ['territory', { name: 'pier' }]), () => new Promise(resolve => setTimeout(resolve, 1_700, 'pier it is.')))
+  town.ask(ADA, 'best spot?')
+  const post = await answered(0)
+  assert.equal(post.content, 'pier it is.')
+  assert.ok(town.drafts.length <= 3, `${town.drafts.length} drafts`)
+  assert.equal(town.drafts[0], '-# 🗺️ checking pier on the map…')
+  assert.equal(town.drafts.at(-1), '-# 🗺️ checking pier on the map\n-# 🗺️ checking pier on the map, and 37 more like it…')
+  await new Promise(resolve => setTimeout(resolve, 1_700))
+  assert.equal(town.posts().at(-1).content, 'pier it is.')
 })
 
 test('an answer that is cut off while he thinks still comes, once', async () => {

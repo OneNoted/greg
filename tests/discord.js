@@ -160,7 +160,7 @@ export class Town {
           name: 'greg',
           compatibilityDate: '2026-10-11',
           exports: { Greg: { type: 'durable-object', storage: 'sqlite' }, Ask: { type: 'durable-object', storage: 'sqlite' } },
-          env: { GREG: object('Greg'), ASK: object('Ask'), LAB: { type: 'durable-object', worker: 'lab', exportName: 'Desk' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' }, OPENAI_API_KEY: { type: 'text', value: 'openai-secret' }, ANTHROPIC_API_KEY: { type: 'text', value: 'anthropic-secret' }, ODYSSEY_TOKEN: { type: 'text', value: 'odyssey-secret' } },
+          env: { GREG: object('Greg'), ASK: object('Ask'), LAB: { type: 'durable-object', worker: 'lab', exportName: 'Desk' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' }, OPENAI_API_KEY: { type: 'text', value: 'openai-secret' }, ANTHROPIC_API_KEY: { type: 'text', value: 'anthropic-secret' }, ODYSSEY_TOKEN: { type: 'text', value: 'odyssey-secret' }, CLOUDFLARE_ACCOUNT: { type: 'text', value: 'acc' }, CLOUDFLARE_BILLING_TOKEN: { type: 'text', value: 'bill-secret' } },
           manifest: { mainModule: 'test.js', modules }
         },
         dev: { outboundService: { type: 'fetcher', handler: request => this.#answer(request) } }
@@ -349,6 +349,7 @@ export class Town {
     if (this.live && url.hostname === 'wynncraft.wiki.gg') return new Response(await (await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; stats-bot)' } })).text())
     if (url.hostname === 'wynncraft.wiki.gg') return Response.json(url.searchParams.get('action') === 'query' ? { query: { search: [{ title: 'Warp' }, { title: 'Weathered' }] } } : url.searchParams.get('page') === 'Warp' ? { parse: { title: 'Warp', wikitext: "<div>'''Warp''' is a [[Wand]] with {{Air}} damage</div>" } } : { error: { code: 'missingtitle' } })
     if (url.hostname === 'map.seqwawa.com') return this.#map(url)
+    if (url.hostname === 'api.cloudflare.com') return this.#cloudflare(url.pathname, request.headers.get('authorization'))
     if (url.hostname === 'api.seqwawa.com') return this.#sequoia(url)
     if (url.hostname !== 'discord.com') return new Response('unexpected', { status: 500 })
     const path = url.pathname.slice('/api/v10/'.length)
@@ -488,7 +489,15 @@ export class Town {
     return Response.json({ error: 'unknown' }, { status: 404 })
   }
 
-  #claude(body, key) {
+  #cloudflare(path, key) {
+    if (key !== 'Bearer bill-secret') return Response.json({ success: false }, { status: 403 })
+    const day = (BillingPeriodStart, ServiceFamilyName, ContractedCost) => ({ BillingPeriodStart, ServiceFamilyName, ContractedCost })
+    const [last, now] = ['2026-11-27T00:00:00Z', '2026-12-27T00:00:00Z']
+    if (path === '/client/v4/accounts/acc/billable-usage') return Response.json({ result: [day(last, 'Containers', 9), day(now, 'Containers', 0.12), day(now, 'Containers', 0.06), day(now, 'Workers', 0), day(now, 'R2', 27)] })
+    return Response.json({ result: [{ rate_plan: { public_name: 'Workers Paid' }, price: 5 }, { rate_plan: { public_name: 'Advanced Certificate Manager' }, price: 10 }] })
+  }
+
+  async #claude(body, key) {
     if (body.max_tokens === 0) {
       this.warmed.push(body)
       return Response.json({ content: [], usage: { input_tokens: 1, cache_read_input_tokens: 15_000, output_tokens: 0 } })
@@ -498,14 +507,14 @@ export class Town {
     if (/strict examiner/.test(body.system)) return Response.json({ content: [{ type: 'text', text: this.exams?.shift() ?? 'OK' }], usage: { input_tokens: 3000, output_tokens: 900 } })
     if (!body.stream) return Response.json({ content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'Node 26 is out. https://nodejs.org' }], usage: { input_tokens: 8000, output_tokens: 90, server_tool_use: { web_search_requests: 1 } } })
     const next = this.script.shift() ?? 'I have nothing to say.'
-    return claude(typeof next === 'function' ? next(body) : next)
+    return claude(typeof next === 'function' ? await next(body) : next)
   }
 
-  #think(body, key) {
+  async #think(body, key) {
     this.asked.push(body)
     if (key !== 'Bearer openai-secret') return new Response('{}', { status: 401 })
     if (!body.stream) return Response.json({ output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'Node 26 is out. https://nodejs.org' }] }], usage: { input_tokens: 8000, output_tokens: 90 } })
     const next = this.script.shift() ?? 'I have nothing to say.'
-    return spoken(typeof next === 'function' ? next(body) : next)
+    return spoken(typeof next === 'function' ? await next(body) : next)
   }
 }
