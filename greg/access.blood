@@ -11,6 +11,7 @@ pub const MANAGE_MESSAGES: u64 = 1 << 13
 pub const HISTORY: u64 = 1 << 16
 pub const SEND_IN_THREADS: u64 = 1 << 38
 pub const TIME_OUT: u64 = 1 << 40
+pub const MODERATES: u64 = TIME_OUT | KICK | BAN | MANAGE_MESSAGES
 
 priv const READ: u64 = VIEW | HISTORY
 priv const FOR_MEMBER: u64 = 1

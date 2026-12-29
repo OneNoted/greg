@@ -31,11 +31,6 @@ name = "GREG"
 class_name = "Greg"
 
 [[durable_objects.bindings]]
-name = "GATE"
-class_name = "Gate"
-script_name = "greg-gate"
-
-[[durable_objects.bindings]]
 name = "LAB"
 class_name = "Desk"
 script_name = "greg-lab"

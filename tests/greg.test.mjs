@@ -514,6 +514,7 @@ test('he searches the web a few times at most, and long answers become a file', 
   const post = await answered(0)
   assert.equal(town.asked.filter(({ stream }) => !stream).length, 2)
   assert.deepEqual([town.asked[0].system.at(-1).cache_control.ttl, JSON.stringify(town.asked[0].messages).includes('"1h"')], ['1h', false])
+  assert.ok(town.asked.filter(({ stream }) => !stream).every(({ messages }) => messages[0].content[0].cache_control))
   assert.match(seen(), /2 look-ups are the most/)
   assert.match(seen(), /Node 26 is out/)
   assert.ok(post.content.length <= 1_900)
@@ -720,6 +721,7 @@ test('he shows a page as pictures and a PDF, and calculates', async () => {
   const post = await town.until(() => town.posts().find(({ components }) => components), 'a page')
   assert.deepEqual(town.jobs.slice(at).map(({ do: what, kind }) => [what, kind]), [['python', 'python'], ['page', 'markdown'], ['page', 'markdown'], ['page', 'markdown']])
   assert.equal(town.jobs.at(-1).room, question.id + '-desk')
+  await town.until(() => town.rested.includes(question.id + '-desk'), 'the workshop closes')
   assert.equal(post.flags, 1 << 15)
   assert.equal(post.content, undefined)
   assert.deepEqual(post.components.map(({ type, content, items, file }) => [type, content ?? items?.[0].media.url ?? file.url]), [[10, 'there you go, two waves out of step.'], [12, 'attachment://greg-card-1.png'], [12, 'attachment://greg-card-2.png'], [13, 'attachment://data.csv'], [13, 'attachment://thin-films.pdf']])
@@ -1224,6 +1226,63 @@ test('who calls him before he is let in gets an answer, once', async () => {
   await town.panel(OWNER)
   assert.deepEqual([replies(den).length, replies(attic).length, town.asked.length], [2, 0, 2])
 })
+
+test('what he read a moment ago is not read again', async () => {
+  await town.press(OWNER, 'g:moderation:on')
+  town.messages[RANDOM].length = 0
+  for (let at = 0; at < 130; at++) town.message([ADA, EVE][at % 2], `line ${at} of a long talk about nothing much`, { channel: RANDOM, at: String(BigInt(100_000_000_000 + at * 977) << 22n) })
+  const about = async (who, question) => {
+    const before = town.posts(RANDOM).length
+    town.asked.length = 0
+    town.script.push([['list_channels', {}]], 'ok.')
+    town.ask(who, question, { channel: RANDOM })
+    await town.until(() => town.posts(RANDOM)[before], 'an answer')
+    return [...town.asked]
+  }
+  const [first, second] = [await about(EVE, 'one?'), await about(MOD, 'two?')]
+  const marks = body => JSON.stringify(body).split('"cache_control"').length - 1
+  assert.ok([...first, ...second].every(body => marks(body) <= 4))
+  assert.deepEqual(second[0].tools, first[0].tools)
+  assert.deepEqual(second[0].system, first[0].system)
+  const said = ({ messages }) => messages[0].content.map(({ text }) => text)
+  const kept = first[0].messages[0].content.findIndex(({ cache_control }) => cache_control)
+  assert.ok(kept >= 1 && kept < said(first[0]).length - 1)
+  assert.deepEqual(said(second[0]).slice(0, kept + 1), said(first[0]).slice(0, kept + 1))
+  assert.match(said(second[0]).join(''), /line 128 of a long talk about nothing much\n(.*\n)*.*line 129 of a long talk about nothing much\n(.*\n)*<\/chat>\nNow it is/)
+})
+
+test('the shared start stays warm for a while, and no longer', async () => {
+  town.warmed.length = 0
+  town.script.push('hey.')
+  town.ask(ADA, 'hey')
+  await answered(0)
+  const later = minutes => fetch(new URL('/later/' + minutes * 60_000, town.home))
+  await later(30)
+  assert.equal(town.warmed.length, 0)
+  await later(30)
+  assert.deepEqual(town.warmed.map(({ system, tools, messages, stream }) => [system.length, system[0].cache_control.ttl, tools.length > 20, messages.length, stream]), [[1, '1h', true, 1, undefined]])
+  await later(11 * 60)
+  assert.equal(town.warmed.length, 1)
+})
+
+test('nothing is lost and nothing comes twice while his watches change', async () => {
+  const other = new Town()
+  await other.open(await mkdtemp(join(tmpdir(), 'greg-')), { OLD: 400, HURRY: 100 })
+  try {
+    await other.press(OWNER, 'g:server:on')
+    await other.fill(OWNER, 'g:limits', limits())
+    const asked = []
+    for (let at = 0; at < 16; at++) {
+      other.script.push('ok.')
+      asked.push(other.ask([ADA, EVE, MOD, OWNER][at % 4], `question ${at}`).id)
+      await new Promise(resolve => setTimeout(resolve, 230))
+    }
+    await other.until(() => other.posts().length >= 16, 'sixteen answers')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    assert.deepEqual(other.posts().map(({ message_reference }) => message_reference.message_id).sort(), asked.sort())
+    assert.ok(other.sessions === 1 && other.resumed >= 3, `${other.sessions} sessions, ${other.resumed} resumed`)
+  } finally { await other.close() }
+}, 20_000)
 
 test('limits hold, and only the first refusal is shown', async () => {
   assert.match((await town.fill(OWNER, 'g:limits', limits({ user_minute: '1' }))).text, /Saved/)

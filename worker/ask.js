@@ -27,6 +27,7 @@ const SPEAK = 'You stopped without a word, and nobody has seen anything yet. Ans
 export class Ask extends DurableObject {
   #steps = []
   #isBehind = false
+  #isWarm = false
   #looked = 0
   #showing
 
@@ -76,22 +77,32 @@ export class Ask extends DurableObject {
       wakes_for: 60_000,
       alarm: at => at === null ? storage.deleteAlarm() : storage.setAlarm(at),
       key: name => this.env[name.toUpperCase() + '_API_KEY'],
-      fetch: async (url, init) => fetch(url, { ...init, body: await this.#tuned(provider, init.body, start) }),
+      fetch: async (url, init) => fetch(url, { ...init, body: await this.#tuned(provider, init, start) }),
       report: what => console.error('Praxis', JSON.stringify(what).slice(0, 300))
     })
     this.ctx.waitUntil(this.#run(start, id).catch(error => this.#break(start, error)))
   }
 
-  async #tuned(provider, body, { output, user, instructions }) {
+  async #tuned(provider, { body, headers }, { output, user, instructions, before = [] }) {
     const asked = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body))
     if (provider === 'openai') return JSON.stringify({ ...asked, max_output_tokens: output })
     asked.metadata = { user_id: await alias(this.env.DISCORD_TOKEN, user) }
     asked.system = asked.system?.flatMap(part => {
       const end = part.text.indexOf(instructions) + instructions.length
-      return end < instructions.length ? [part] : [{ ...part, text: part.text.slice(0, end), cache_control: { type: 'ephemeral' } }, { ...part, text: part.text.slice(end) }]
+      const [ours, here] = [part.text.slice(0, end), part.text.slice(end)]
+      return end < instructions.length ? [part] : [{ ...part, text: ours, cache_control: { type: 'ephemeral' } }, ...here ? [{ ...part, text: here }] : []]
     })
-    for (const { cache_control } of [...asked.tools ?? [], ...asked.system ?? []]) if (cache_control) cache_control.ttl = '1h'
+    for (const tool of asked.tools ?? []) delete tool.cache_control
+    for (const { cache_control } of asked.system ?? []) if (cache_control) cache_control.ttl = '1h'
+    if (before.length) asked.messages[0].content[before.length - 1].cache_control = { type: 'ephemeral' }
+    this.#warm(asked, new Headers(headers).get('anthropic-beta'))
     return JSON.stringify(asked)
+  }
+
+  #warm({ model, tools, system, thinking, output_config }, beta) {
+    if (this.#isWarm || !system?.length) return
+    this.#isWarm = true
+    this.ctx.waitUntil(this.#greg('warm', { beta, asked: { model, tools, system: system.slice(0, 1), thinking, output_config } }, 1).catch(() => {}))
   }
 
   async #greg(what, given, tries = TRIES) {
@@ -152,7 +163,7 @@ export class Ask extends DurableObject {
     await agent.submit({ furnish: { at: HOME, session: 'greg', choices: { model, instructions: start.instructions + start.about_here, thinking: start.thinking, max_turns: start.turns } } })
     const { kv } = this.ctx.storage
     if (!kv.get('sent')) {
-      const content = [...await look(this.env, start.pictures), { type: 'text', text: start.opening }]
+      const content = [...(start.before ?? []).map(text => ({ type: 'text', text })), ...await look(this.env, start.pictures), { type: 'text', text: start.opening }]
       await agent.submit({ send: { to: HOME, sending: { request: start.message, what: { input: { input: { content } } } } } })
       kv.put('sent', true)
     }

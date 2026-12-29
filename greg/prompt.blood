@@ -186,8 +186,23 @@ priv fn chat_line(m: Quoted, all: Vec<Quoted>, me: str, most: u64 = LONGEST_LINE
 
 priv fn lasting(ms: u64) -> str { if ms < 2 * HOUR_MS { "an hour" } else if ms < 2 * DAY_MS { "${ms / HOUR_MS} hours" } else { "${ms / DAY_MS} days" } }
 
-priv fn chat(messages: Vec<Quoted>, me: str, most: u64 = MOST_CHAT, until: u64 = 0) -> str {
-    let kept: Vec<str> = []
+priv struct Spoken { weight: u64, said: str }
+
+priv const CHAT_PAGE: u64 = 1_200
+priv const MOST_FETCHED: u64 = 90
+
+priv fn weight(id: str) -> u64 {
+    let n = ((std.num.parse_u64(id) ?? 0) >> 22) * 40_503 / 64 % 4_096
+    let out: u64 = 0
+    while n % 2 == 1 {
+        n = n / 2
+        out += 1
+    }
+    out
+}
+
+priv fn rows(messages: Vec<Quoted>, me: str, most: u64, until: u64 = 0) -> Vec<Spoken> {
+    let kept: Vec<Spoken> = []
     let size: u64 = 0
     let next = until
     for m in messages {
@@ -195,12 +210,33 @@ priv fn chat(messages: Vec<Quoted>, me: str, most: u64 = MOST_CHAT, until: u64 =
         size += said.len() + 1
         if size > most { break }
         let at = sent_at(m.id)
-        if next >= at + HOUR_MS { kept.push("(${lasting(next - at)} later)") }
+        if next >= at + HOUR_MS { said.push("\n(${lasting(next - at)} later)") }
         next = at
-        kept.push(said)
+        kept.push(Spoken { weight: weight(m.id), said })
     }
     kept.reverse()
-    std.text.join(kept, "\n")
+    kept
+}
+
+priv fn chat(messages: Vec<Quoted>, me: str, most: u64) -> str { std.text.join([r.said.clone() for r in rows(messages, me, most)], "\n") }
+
+priv fn paged(messages: Vec<Quoted>, me: str, until: u64) -> Vec<str> {
+    let all = rows(messages, me, MOST_CHAT, until)
+    let first: u64 = 0
+    if messages.len() >= MOST_FETCHED || messages.len() > all.len() {
+        for at in 0..all.len() * 3 / 10 { if all[at].weight > all[first].weight { first = at } }
+    }
+    let pages: Vec<str> = []
+    let page: str = ""
+    for at in first..all.len() {
+        if page.len() >= CHAT_PAGE {
+            pages.push(page)
+            page = ""
+        }
+        page.push("${all[at].said}\n")
+    }
+    pages.push(page)
+    pages
 }
 
 pub fn present(m: Message, recent: Vec<Quoted>, me: str) -> Vec<User> {
@@ -213,11 +249,20 @@ pub fn present(m: Message, recent: Vec<Quoted>, me: str) -> Vec<User> {
     out
 }
 
-pub fn opening(s: Scene) -> str {
+pub struct Opening { pub before: Vec<str>, pub rest: str }
+
+pub fn opening(s: Scene) -> Opening {
     let out: str = ""
     let mods: Vec<str> = []
     for (power, name) in [(TIME_OUT, "time out members"), (KICK, "kick"), (BAN, "ban"), (MANAGE_MESSAGES, "delete messages"), (MANAGE_SERVER, "manage the server")] { if s.powers & power != 0 { mods.push("$name") } }
-    out.push("<server>${quiet(s.place.server.name)}, in ${quiet(s.place.label)} (channel id ${s.place.at}${if s.place.at == s.place.here.id { "" } else { ", #${quiet(s.place.here.label())} has id ${s.place.here.id}" }}).${if s.place.here.topic is .Some(topic) && topic != "" { " What #${quiet(s.place.here.label())} is for: ${quiet(clipped(topic, 300))}." } else { "" }} Now it is ${when(s.m.timestamp)} UTC.${if s.season == "" { "" } else { " ${s.season}" }}${if s.place.server.emojis.is_empty() { "" } else { " Its own emojis: ${faces(s.place.server)}." }}${if s.others.is_empty() { "" } else { " From here you may also look into ${std.text.join(["${quiet(g.name)} (server id ${g.id})" for g in s.others], ", ")}: search there too when the request could be about it, and say from which server something is." }}</server>\n")
+    out.push("<server>${quiet(s.place.server.name)}, in ${quiet(s.place.label)} (channel id ${s.place.at}${if s.place.at == s.place.here.id { "" } else { ", #${quiet(s.place.here.label())} has id ${s.place.here.id}" }}).${if s.place.here.topic is .Some(topic) && topic != "" { " What #${quiet(s.place.here.label())} is for: ${quiet(clipped(topic, 300))}." } else { "" }}${if s.place.server.emojis.is_empty() { "" } else { " Its own emojis: ${faces(s.place.server)}." }}${if s.others.is_empty() { "" } else { " From here you may also look into ${std.text.join(["${quiet(g.name)} (server id ${g.id})" for g in s.others], ", ")}: search there too when the request could be about it, and say from which server something is." }}</server>\n")
+    let before: Vec<str> = []
+    if !s.recent.is_empty() {
+        before = paged(s.recent, s.me, sent_at(s.m.id))
+        before[0] = "$out<chat>\n${before[0]}"
+        out = "${before.pop() ?? ""}</chat>\n"
+    }
+    out.push("Now it is ${when(s.m.timestamp)} UTC.${if s.season == "" { "" } else { " ${s.season}" }}\n")
     let people: Vec<str> = []
     for u in present(s.m, s.recent, s.me) {
         let game = game_name(s.games, u.id)
@@ -230,7 +275,6 @@ pub fn opening(s: Scene) -> str {
     if !s.past.is_empty() { out.push("<earlier_talks>\n${std.text.join([quiet("- ${day_of(t.at)} they asked: ${clipped(t.question, 200)} / you said: ${clipped(worn(t.answer, true), 300)}") for t in s.past], "\n")}\n</earlier_talks>\n") }
     if !s.work.is_empty() { out.push("<your_work>\n${std.text.join([quiet("${w.name} asked: ${w.question}\n${w.steps}You said: ${worn(w.answer, true)}") for w in s.work], "\n\n")}\n</your_work>\n") }
     if s.about is .Some(post) { out.push("<thread_about>\n${chat_line(post, [], s.me, LONGEST_CARD)}\n</thread_about>\n") }
-    if !s.recent.is_empty() { out.push("<chat>\n${chat(s.recent, s.me, MOST_CHAT, sent_at(s.m.id))}\n</chat>\n") }
     if !s.made.is_empty() { out.push("<made_before>\n${std.text.join([unforged("${m.kind}:\n${clipped(m.source, LONGEST_MADE)}") for m in s.made], "\n\n")}\n</made_before>\n") }
     out.push("<asker>${quiet(s.m.speaker())} (@${s.m.author.username}, id ${s.m.author.id})${if mods.is_empty() { "" } else { ", may ${std.text.join(mods, ", ")}" }}${if s.runs_him { ", runs you" } else { "" }}</asker>\n")
     out.push(orders_here(s.rules, s.runs_him))
@@ -240,5 +284,5 @@ pub fn opening(s: Scene) -> str {
     if s.m.referenced_message is .Some(quoted) { out.push("The request is a reply to one certain message, this one. \"This\", \"it\", \"that\" and \"redo\" mean it and nothing else, however much newer things there are in <chat> and <your_work>:\n<replied_to>\n${chat_line(quoted, [], s.me, LONGEST_CARD)}\n</replied_to>\n") }
     if after != "" { out.push("<just_before>\n$after\n</just_before>\n") }
     out.push("<request>\n${quiet("${clipped(readable(s.question, s.m.mentions, s.me), 4_000)}${extras(s.m.attachments, s.m.embeds, LONGEST_CARD)}")}\n</request>")
-    out
+    Opening { before, rest: out }
 }

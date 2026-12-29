@@ -36,7 +36,7 @@ priv fn web_search(j: Job, s: Settings, query: str, now: u64) -> str needs { Sto
     let body = if is_openai {
         "{\"model\":$name,\"store\":false,\"instructions\":$system,\"input\":$asked,\"max_output_tokens\":$SEARCH_ANSWER_TOKENS,\"max_tool_calls\":$MOST_SEARCHES,\"tools\":[{\"type\":\"web_search\",\"search_context_size\":\"medium\"}]}"
     } else {
-        "{\"model\":$name,\"metadata\":{\"user_id\":${std.json.encode(j.asked.user)}},\"system\":$system,\"messages\":[{\"role\":\"user\",\"content\":$asked}],\"max_tokens\":$SEARCH_ANSWER_TOKENS,\"output_config\":{\"effort\":\"medium\"},\"tools\":[{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":$MOST_SEARCHES},{\"type\":\"web_fetch_20250910\",\"name\":\"web_fetch\",\"max_uses\":$MOST_OPENED,\"max_content_tokens\":20000}]}"
+        "{\"model\":$name,\"metadata\":{\"user_id\":${std.json.encode(j.asked.user)}},\"system\":$system,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$asked,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":$SEARCH_ANSWER_TOKENS,\"output_config\":{\"effort\":\"medium\"},\"tools\":[{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":$MOST_SEARCHES},{\"type\":\"web_fetch_20250910\",\"name\":\"web_fetch\",\"max_uses\":$MOST_OPENED,\"max_content_tokens\":20000}]}"
     }
     let reply = one(Call { to: model.provider(), method: "POST", path: if is_openai { "responses" } else { "messages" }, body })
     if !reply.is_fine() {

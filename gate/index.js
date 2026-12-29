@@ -1,79 +1,67 @@
 import { DurableObject } from 'cloudflare:workers'
-import { Gateway } from './gateway.js'
+import { Shift } from './shift.js'
+import { HURRY, LOOK, OLD, PATIENCE, SILENT } from './times.js'
 
-const WATCH = 20_000
-const TRIES = 30
 const NEWS = 'news:'
 const TOO_OLD = 600_000
-const LONGEST = 3_000
-const LOOKS_AFTER = [4_000, 4_000, 6_000, 10_000, 20_000, 30_000]
-const CHANGES = /^(READY|INTERACTION_CREATE|GUILD_(CREATE|UPDATE|DELETE|ROLE_)|CHANNEL_(CREATE|UPDATE|DELETE))/
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
-const matters = (type, { author, content, referenced_message, user }, me) => type === 'MESSAGE_CREATE'
-  ? !author.bot && (content.includes(me) || content.includes('<@&') || referenced_message?.author?.id === me)
-  : CHANGES.test(type) || type === 'GUILD_MEMBER_UPDATE' && user?.id === me
 
 export class Gate extends DurableObject {
-  #gateway
+  #isNew(entry, now, most = SILENT) { return entry && now - entry.at < most }
 
-  constructor(ctx, env) {
-    super(ctx, env)
-    const { kv } = ctx.storage
-    this.#gateway = new Gateway({
-      token: env.DISCORD_TOKEN,
-      session: kv.get('session'),
-      keep: session => kv.put('session', session),
-      hear: (type, data, me) => {
-        if (!matters(type, data, me)) return
-        const news = { type, data, me }
-        if (type === 'MESSAGE_CREATE') kv.put(NEWS + data.id, { news, at: Date.now() })
-        ctx.waitUntil(this.#tell(news))
-      }
-    })
-    for (const [key, { news, at }] of kv.list({ prefix: NEWS })) {
-      if (Date.now() - at < TOO_OLD) ctx.waitUntil(this.#tell(news))
+  turn(holder) {
+    const { kv } = this.ctx.storage
+    const [now, watch, next] = [Date.now(), kv.get('watch'), kv.get('next')]
+    const isHeld = !watch?.isOver && this.#isNew(watch, now)
+    if (isHeld && now - watch.since < OLD) return { state: 'held' }
+    if (next?.holder !== holder && this.#isNew(next, now, 3 * HURRY)) return { state: 'held' }
+    if (isHeld) {
+      kv.put('next', { holder, at: now })
+      return { state: 'wait' }
+    }
+    kv.delete('next')
+    kv.put('watch', { holder, since: now, at: now })
+    const news = []
+    for (const [key, { news: one, at }] of kv.list({ prefix: NEWS })) {
+      if (now - at < TOO_OLD) news.push(one)
       else kv.delete(key)
     }
+    return { state: 'yours', session: kv.get('session'), news }
   }
 
-  async wake() {
-    this.#gateway.ensure()
-    if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + WATCH)
+  sign(holder, session, news) {
+    const { kv } = this.ctx.storage
+    const [now, watch] = [Date.now(), kv.get('watch')]
+    if (news) kv.put(NEWS + news.data.id, { news, at: now })
+    if (watch?.holder !== holder) return 'gone'
+    kv.put('session', session)
+    kv.put('watch', { ...watch, at: now })
+    return this.#isNew(kv.get('next'), now, 3 * HURRY) ? 'next' : 'stay'
   }
 
-  async alarm() {
-    await this.ctx.storage.setAlarm(Date.now() + WATCH)
-    this.#gateway.ensure()
+  leave(holder, session) {
+    const { kv } = this.ctx.storage
+    const watch = kv.get('watch')
+    if (watch?.holder !== holder) return
+    kv.put('session', session)
+    kv.put('watch', { ...watch, isOver: true })
   }
 
-  async #tell(news) {
-    for (let tries = 0; tries < TRIES; tries++) {
-      try {
-        const isTaken = await this.env.GREG.getByName('greg').hear(news)
-        return isTaken && !news.isSecond ? await this.#follow(news) : this.#forget(news)
-      } catch (error) {
-        if (!tries) console.warn('Greg is away, asking again', news.type, String(error?.message ?? error).slice(0, 200))
-        await pause(Math.min(150 * 2 ** tries, LONGEST))
-      }
-    }
-    console.error('Greg never took', news.type)
-    this.#forget(news)
-  }
+  forget(message) { this.ctx.storage.kv.delete(NEWS + message) }
 
-  #forget({ type, data }) { if (type === 'MESSAGE_CREATE') this.ctx.storage.kv.delete(NEWS + data.id) }
-
-  async #follow(news) {
-    for (let at = 0, began = Date.now(); Date.now() - began < TOO_OLD; at++) {
-      await pause(LOOKS_AFTER[at] ?? LOOKS_AFTER.at(-1))
-      const state = await this.env.GREG.getByName('greg').check(news.data.id).catch(() => 'unsure')
-      if (state === 'done') break
-      if (state === 'lost') return this.#tell({ ...news, isSecond: true })
-    }
-    this.#forget(news)
-  }
+  alarm() {}
 }
 
 export default {
   fetch: () => new Response(null, { status: 404 }),
-  scheduled: (event, env) => env.GATE.getByName('gate', { locationHint: 'enam' }).wake()
+  async scheduled(event, env) {
+    const [began, holder] = [Date.now(), crypto.randomUUID()]
+    const gate = () => env.GATE.getByName('gate', { locationHint: 'enam' })
+    for (;;) {
+      const { state, session, news } = await gate().turn(holder)
+      if (state === 'yours') return new Shift({ env, gate, holder, began, session, news }).work()
+      if (state === 'held' || Date.now() - began > PATIENCE) return
+      await pause(LOOK)
+    }
+  }
 }

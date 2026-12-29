@@ -23,6 +23,11 @@ export class Gateway {
     this.#open()
   }
 
+  stop() {
+    clearTimeout(this.#retry)
+    this.#drop()
+  }
+
   #open() {
     this.#drop()
     const { url, id } = this.session

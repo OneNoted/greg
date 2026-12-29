@@ -100,6 +100,11 @@ export class Greg extends Base {
     this.ctx.storage.kv.delete('swept')
     return this.wake()
   }
+  later(ms) {
+    const warm = this.ctx.storage.kv.get('warm')
+    this.ctx.storage.kv.put('warm', { ...warm, at: warm.at - ms, asked: warm.asked - ms })
+    return this.wake()
+  }
 }
 
 export default {
@@ -107,6 +112,7 @@ export default {
     if (new URL(request.url).pathname === '/crash') return env.GREG.getByName('greg').crash().then(() => new Response('?'), () => new Response('crashed'))
     const { pathname } = new URL(request.url)
     if (pathname.startsWith('/crash/')) return env.ASK.getByName(pathname.slice(7)).crash().then(() => new Response('?'), () => new Response('crashed'))
+    if (pathname.startsWith('/later/')) return env.GREG.getByName('greg').later(Number(pathname.slice(7))).then(() => new Response('later'))
     if (pathname === '/sweep') return env.GREG.getByName('greg').sweep().then(() => new Response('swept'))
     await Worker.scheduled({}, env)
     return new Response('awake')
@@ -117,6 +123,7 @@ export default {
 const lab = `
 import { DurableObject } from 'cloudflare:workers'
 export class Desk extends DurableObject {
+  rest() { return fetch('https://lab/', { method: 'POST', body: JSON.stringify({ do: 'rest', room: this.ctx.id.name }) }).then(() => {}) }
   async work(job) {
     const { cards, files, ...answer } = await (await fetch('https://lab/', { method: 'POST', body: JSON.stringify({ ...job, room: this.ctx.id.name }) })).json()
     const bytes = all => (all ?? []).map(({ name, body }) => ({ name, bytes: Uint8Array.fromBase64(body) }))
@@ -142,7 +149,8 @@ export class Town {
   sessions = 0
   resumed = 0
 
-  async open(folder) {
+  async open(folder, times = {}) {
+    const pace = { SIGN: 200, SILENT: 900, OLD: 60_000, LONGEST: 120_000, LOOK: 50, PATIENCE: 2_000, HURRY: 100, LOOKS_AFTER: [4_000, 4_000, 6_000, 10_000], ...times }
     const object = exportName => ({ type: 'durable-object', worker: 'greg', exportName })
     this.mf = new Miniflare({
       cf: false,
@@ -152,7 +160,7 @@ export class Town {
           name: 'greg',
           compatibilityDate: '2026-10-11',
           exports: { Greg: { type: 'durable-object', storage: 'sqlite' }, Ask: { type: 'durable-object', storage: 'sqlite' } },
-          env: { GREG: object('Greg'), ASK: object('Ask'), LAB: { type: 'durable-object', worker: 'lab', exportName: 'Desk' }, GATE: { type: 'durable-object', worker: 'gate', exportName: 'Gate' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' }, OPENAI_API_KEY: { type: 'text', value: 'openai-secret' }, ANTHROPIC_API_KEY: { type: 'text', value: 'anthropic-secret' }, ODYSSEY_TOKEN: { type: 'text', value: 'odyssey-secret' } },
+          env: { GREG: object('Greg'), ASK: object('Ask'), LAB: { type: 'durable-object', worker: 'lab', exportName: 'Desk' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' }, OPENAI_API_KEY: { type: 'text', value: 'openai-secret' }, ANTHROPIC_API_KEY: { type: 'text', value: 'anthropic-secret' }, ODYSSEY_TOKEN: { type: 'text', value: 'odyssey-secret' } },
           manifest: { mainModule: 'test.js', modules }
         },
         dev: { outboundService: { type: 'fetcher', handler: request => this.#answer(request) } }
@@ -163,14 +171,17 @@ export class Town {
           exports: { Desk: { type: 'durable-object', storage: 'sqlite' } },
           manifest: { mainModule: 'lab.js', modules: { 'lab.js': { type: 'esm', contents: lab } } }
         },
-        dev: { outboundService: { type: 'fetcher', handler: async request => Response.json(await this.work(await request.json())) } }
+        dev: { outboundService: { type: 'fetcher', handler: async request => {
+          const job = await request.json()
+          return Response.json(job.do === 'rest' ? { rested: this.rested.push(job.room) } : await this.work(job))
+        } } }
       }, {
         config: {
           name: 'gate',
           compatibilityDate: '2026-10-11',
           exports: { Gate: { type: 'durable-object', storage: 'sqlite' } },
-          env: { GREG: object('Greg'), DISCORD_TOKEN: { type: 'text', value: 'discord-secret' } },
-          manifest: { mainModule: 'index.js', modules: Object.fromEntries(['index.js', 'gateway.js'].map(name => [name, { type: 'esm', contents: readFileSync(new URL('../gate/' + name, import.meta.url)).toString() }])) }
+          env: { GREG: object('Greg'), GATE: { type: 'durable-object', worker: 'gate', exportName: 'Gate' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' } },
+          manifest: { mainModule: 'index.js', modules: { ...Object.fromEntries(['index.js', 'gateway.js', 'shift.js'].map(name => [name, { type: 'esm', contents: readFileSync(new URL('../gate/' + name, import.meta.url)).toString() }])), 'times.js': { type: 'esm', contents: Object.entries(pace).map(([name, value]) => `export const ${name} = ${JSON.stringify(value)}`).join('\n') } } }
         },
         dev: { outboundService: { type: 'fetcher', handler: request => this.#answer(request) } }
       }]
@@ -178,19 +189,26 @@ export class Town {
     const home = this.home = await this.mf.ready
     const before = this.sessions + this.resumed
     await fetch(home)
+    const gate = await this.mf.getWorker('gate')
+    this.clock = setInterval(() => gate.scheduled({ cron: '* * * * *' }).catch(() => {}), 300)
     await this.until(() => this.sessions + this.resumed > before, 'Greg connects')
     if (!this.resumed) await this.until(() => this.did('GET', /^applications\/@me$/).length, 'Greg asks who owns him')
     return this
   }
 
   jobs = []
+  rested = []
+  warmed = []
   made = {}
   work(job) {
     this.jobs.push(job)
     return { ms: 1_000, ...this.made }
   }
 
-  close() { return this.mf.dispose() }
+  close() {
+    clearInterval(this.clock)
+    return this.mf.dispose()
+  }
 
   async until(test, what, ms = 8_000) {
     for (const end = Date.now() + ms; Date.now() < end;) {
@@ -206,7 +224,13 @@ export class Town {
   posts(channel = GENERAL) { return this.did('POST', new RegExp(`^channels/${channel}/messages$`)).map(({ body }) => body).filter(({ content, isGone }) => !isGone && !content?.startsWith('-# ')) }
   whispers() { return this.did('POST', /^interactions\//).map(({ body }) => body) }
 
-  #send(t, d) { this.socket.send(JSON.stringify({ op: 0, t, s: ++this.seq, d })) }
+  log = []
+  #send(t, d) {
+    const event = { op: 0, t, s: ++this.seq, d }
+    this.log.push(event)
+    this.#pass(event)
+  }
+  #pass(event) { this.socket?.send(JSON.stringify(event)) }
 
   message(who, content, { channel = GENERAL, replies, at = id(), pictures = [], stickers = [], forwarded, later } = {}) {
     const said = { id: at, channel_id: channel, author: user(who), content, timestamp: new Date().toISOString(), attachments: pictures.map(url => ({ filename: 'shot', content_type: url.includes('.mp4') ? 'video/mp4' : url.includes('.gif') ? 'image/gif' : 'image/png', url, proxy_url: 'https://media.discordapp.net/a/x.png' })), embeds: [], webhook_id: undefined, referenced_message: replies ?? null, message_reference: replies && { message_id: replies.id }, mentions: [...content.matchAll(/<@(\d+)>/g)].map(([, id]) => ({ ...user(id), member: {} })) }
@@ -269,11 +293,13 @@ export class Town {
     const [client, socket] = Object.values(new WebSocketPair())
     socket.accept()
     this.socket = socket
+    socket.addEventListener('close', () => { if (this.socket === socket) this.socket = undefined })
     socket.addEventListener('message', ({ data }) => {
       const { op, d } = JSON.parse(data)
       if (op === 1) socket.send(JSON.stringify({ op: 11 }))
       if (op === 2) {
         this.seq = 0
+        this.log = []
         this.sessions++
         this.identified = d
         this.#send('READY', { session_id: 's', resume_gateway_url: 'wss://resume.discord.gg', user: user(ME), guilds: [] })
@@ -282,6 +308,7 @@ export class Town {
       if (op === 6) {
         this.resumed++
         this.seq = Math.max(this.seq ?? 0, d.seq)
+        for (const event of this.log.filter(({ s }) => s > d.seq)) this.#pass(event)
         this.#send('RESUMED', {})
       }
     })
@@ -462,6 +489,10 @@ export class Town {
   }
 
   #claude(body, key) {
+    if (body.max_tokens === 0) {
+      this.warmed.push(body)
+      return Response.json({ content: [], usage: { input_tokens: 1, cache_read_input_tokens: 15_000, output_tokens: 0 } })
+    }
     this.asked.push(body)
     if (key !== 'anthropic-secret') return new Response('{}', { status: 401 })
     if (/strict examiner/.test(body.system)) return Response.json({ content: [{ type: 'text', text: this.exams?.shift() ?? 'OK' }], usage: { input_tokens: 3000, output_tokens: 900 } })

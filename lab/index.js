@@ -24,6 +24,8 @@ export class Desk extends DurableObject {
     return next
   }
 
+  async rest() { if (this.ctx.container.running) await this.ctx.container.destroy('The answer is done') }
+
   async #do(job) {
     const began = Date.now()
     const answer = await (job.do === 'lean' ? this.#prove(job.text) : this.#make(job))

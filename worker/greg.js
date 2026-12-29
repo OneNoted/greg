@@ -26,6 +26,8 @@ const MISSED = 180_000
 const EPOCH = 1_420_070_400_000
 const PREVIEW = 1_200
 const UPS = 3
+const COOLS = 3_300_000
+const STAYS_WARM = 36_000_000
 const MEMBER = /^guilds\/(\d+)\/members\/(\d+)$/
 
 const OPENS = /^(CHANNEL_UPDATE|GUILD_ROLE_UPDATE|GUILD_MEMBER_UPDATE)$/
@@ -42,6 +44,7 @@ export class Greg extends DurableObject {
   #fails = new Map()
   #ups = 0
   #looks = new Map()
+  #desks = new Map()
   #files
 
   constructor(ctx, env) {
@@ -60,11 +63,25 @@ export class Greg extends DurableObject {
 
   async wake() {
     this.#announce()
+    await this.#stayWarm().catch(error => this.#report('stay warm', error))
     const { kv } = this.ctx.storage
     if (Date.now() - (kv.get('swept') ?? 0) < DAY / 24) return
     kv.put('swept', Date.now())
     this.#files.tidy()
     await this.blood.call('greg_tidy').catch(error => this.#report('tidy', error))
+  }
+
+  warm(prefix) { this.ctx.storage.kv.put('warm', { prefix, asked: Date.now(), at: Date.now() }) }
+
+  async #stayWarm() {
+    const { kv } = this.ctx.storage
+    const [now, warm] = [Date.now(), kv.get('warm')]
+    if (!warm || now - warm.at < COOLS || now - warm.asked > STAYS_WARM) return
+    kv.put('warm', { ...warm, at: now })
+    const { beta, asked } = warm.prefix
+    const { status, body } = await this.#ask('https://api.anthropic.com/v1/messages', { 'x-api-key': this.env.ANTHROPIC_API_KEY, 'anthropic-version': '2026-10-21', ...beta && { 'anthropic-beta': beta } }, JSON.stringify({ ...asked, max_tokens: 0, messages: [{ role: 'user', content: '.' }] }))
+    const { cache_read_input_tokens: read, cache_creation_input_tokens: written } = status === 200 ? JSON.parse(body).usage : {}
+    console.log('WARM', status, read, written, status === 200 ? '' : body.slice(0, 200))
   }
 
   async alarm() {}
@@ -90,8 +107,12 @@ export class Greg extends DurableObject {
   show(working) { return this.blood.call('greg_show', working) }
 
   async finish(ended) {
+    console.log('SPENT', JSON.stringify({ cost: ended.cost, ...ended.tokens }))
     await this.blood.call('greg_finish', ended)
     this.#files.drop(ended.message)
+    const desks = this.#desks.get(ended.message) ?? []
+    this.#desks.delete(ended.message)
+    await Promise.all([...desks].map(name => this.env.LAB.getByName(name).rest().catch(error => this.#report('close the workshop', error))))
   }
 
   #announce() {
@@ -252,7 +273,9 @@ export class Greg extends DurableObject {
   async #lab(job) {
     const read = path => this.#discord('GET', path, '', '', []).then(({ status, body }) => status === 200 ? JSON.parse(body) : undefined)
     const inputs = job.do === 'lean' ? [] : await belongings(job, read)
-    const { looks, ...made } = await this.env.LAB.getByName(`${job.message}-${job.do === 'lean' ? 'proof' : 'desk'}`).work({ ...job, inputs })
+    const desk = `${job.message}-${job.do === 'lean' ? 'proof' : 'desk'}`
+    this.#desks.set(job.message, new Set(this.#desks.get(job.message)).add(desk))
+    const { looks, ...made } = await this.env.LAB.getByName(desk).work({ ...job, inputs })
     if (looks?.length) this.#looks.set(job.message, looks)
     const lost = []
     const keep = (files, kind) => (files ?? []).flatMap(({ name, bytes }) => {

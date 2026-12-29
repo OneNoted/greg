@@ -149,10 +149,10 @@ pub fn tools(s: Settings, allowed: Allowed, powers: u64) -> Vec<Tool> {
     if powers & SEND_POLLS != 0 { all.push(tool("create_poll", "Start a poll in this channel. Only when the asker asks for a poll or a vote", [need("question", "string", "The question"), need("answers", "list", "2 to 10 answers"), need("hours", "integer", "How long it runs, 1 to 168")])) }
     if !allowed.moderation { return all }
     let reason = "Why, for the audit log"
-    if powers & TIME_OUT != 0 { all.push(asking("time_out_member", "Time out a member. 0 minutes ends a time-out", [need("user", "string", "User id"), need("minutes", "integer", "0 to $MOST_TIME_OUT_MINUTES"), need("reason", "string", reason)])) }
-    if powers & KICK != 0 { all.push(asking("kick_member", "Kick a member", [need("user", "string", "User id"), need("reason", "string", reason)])) }
-    if powers & BAN != 0 { all.push(asking("ban_member", "Ban a member", [need("user", "string", "User id"), need("reason", "string", reason)])) }
-    if powers & MANAGE_MESSAGES != 0 { all.push(asking("delete_messages", "Delete messages of this channel", [need("messages", "list", "Up to 20 message ids"), need("reason", "string", reason)])) }
+    if powers & TIME_OUT != 0 { all.push(asking("time_out_member", "Time out a member. 0 minutes ends a time-out. Only if <asker> says that they may", [need("user", "string", "User id"), need("minutes", "integer", "0 to $MOST_TIME_OUT_MINUTES"), need("reason", "string", reason)])) }
+    if powers & KICK != 0 { all.push(asking("kick_member", "Kick a member. Only if <asker> says that they may", [need("user", "string", "User id"), need("reason", "string", reason)])) }
+    if powers & BAN != 0 { all.push(asking("ban_member", "Ban a member. Only if <asker> says that they may", [need("user", "string", "User id"), need("reason", "string", reason)])) }
+    if powers & MANAGE_MESSAGES != 0 { all.push(asking("delete_messages", "Delete messages of this channel. Only if <asker> says that they may", [need("messages", "list", "Up to 20 message ids"), need("reason", "string", reason)])) }
     all
 }
 
@@ -221,7 +221,7 @@ priv fn acted(message: str, call: str, task: u64, name: str, arguments: str, now
         let p = place(j.asked.server, j.at)?
         let allowed = allowed_in(j.asked.server)? ?? fail Trouble { why: "I'm not allowed in this server" }
         let known = tools(s, allowed, p.server.powers_in(p.here, j.who()))
-        let wanted = known.find_index({ t => t.name == name }) ?? fail Trouble { why: "The asker may not do that" }
+        let wanted = known.find_index({ t => t.name == name }) ?? fail Trouble { why: if allowed.moderation { "The asker may not do that" } else { "The asker may not do that, or it is switched off in this server" } }
         if known[wanted].approval { return proposed(j, p, call, task, name, given, arguments, now)? }
         .Said(match name {
             "read_messages" => read_messages(j, reach(j, p, given)?, given)?,
