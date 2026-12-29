@@ -2,6 +2,9 @@ namespace builds
 
 priv const SPEEDS: [str; 7] = ["SUPER_SLOW", "VERY_SLOW", "SLOW", "NORMAL", "FAST", "VERY_FAST", "SUPER_FAST"]
 priv const RATES: [f64; 7] = [0.51, 0.83, 1.5, 2.05, 2.5, 3.1, 4.3]
+// https://github.com/wynnbuilder/wynnbuilder.github.io/blob/master/js/display.js
+priv const POISON_BY_HITS: [f64; 7] = [2.6239, 2.1198, 1.3125, 1.0083, 0.75, 0.5333, 0.3333]
+priv const POISON_BY_SPELLS: f64 = 2.0
 priv const SKILL_POWER: [f64; 5] = [1.0, 1.0, 1.0, 0.867, 0.951]
 priv const MOST_CHEAPER: f64 = 0.5
 // https://github.com/wynnbuilder/wynnbuilder.github.io/blob/master/js/powders.js
@@ -20,7 +23,7 @@ pub struct Weapon { pub hits: [(f64, f64); 6], pub speed: u64, pub guard: f64 }
 @derive(Copy)
 priv struct Power { pct: [f64; 6], raw: [f64; 6], any: f64, rainbow: f64 }
 
-pub struct Figures { pub hits: Vec<f64>, pub costs: Vec<f64>, pub melee: f64, pub health: f64, pub effective: f64, pub regen: f64, pub gain: f64, pub pool: f64 }
+pub struct Figures { pub hits: Vec<f64>, pub costs: Vec<f64>, pub melee: f64, pub health: f64, pub effective: f64, pub regen: f64, pub gain: f64, pub pool: f64, pub poison: f64, pub venom: f64 }
 
 pub fn percent_of(points: f64) -> f64 {
     let p = points.max(0.0).min(150.0)
@@ -33,9 +36,11 @@ pub fn weapon_of(g: Gear, powders: Vec<u64>, tiers: u64) -> Weapon {
     let out = Weapon { hits: g.hits, speed: SPEEDS[..].find_index({ s => s == g.speed }) ?? 3, guard: guard_of(g.kind) }
     let order: Vec<u64> = []
     for p in powders { if !order.contains(p / tiers) { order.push(p / tiers) } }
+    for p in g.soaked { if !order.contains(p / tiers) { order.push(p / tiers) } }
     for element in order {
         let (share, low, high): (f64, f64, f64) = (0.0, 0.0, 0.0)
         for p in powders { if p / tiers == element { let own = POWDERS[element][p % tiers]; low += own.0; high += own.1; share += own.2 / 100.0 } }
+        for p in g.soaked { if p / tiers == element { let own = POWDERS[element][p % tiers]; low += (own.0 / 2.0).floor(); high += (own.1 / 2.0).floor(); share += own.2 / 200.0 } }
         let (from_low, from_high) = (out.hits[0].0 * share.min(1.0), out.hits[0].1 * share.min(1.0))
         out.hits[0] = (out.hits[0].0 - from_low, out.hits[0].1 - from_high)
         out.hits[element + 1] = (out.hits[element + 1].0 + from_low + low, out.hits[element + 1].1 + from_high + high)
@@ -130,14 +135,17 @@ pub fn figures_of(k: Kit, w: Weapon, given: Vec<f64>, level: u64) -> Figures {
     }
     let (spells, melee) = (power_of(m, true), power_of(m, false))
     let (strong, crits) = (1.0 + percent_of(m[STR]), percent_of(m[STR + 1]) * (1.0 + m[CRIT] / 100.0))
-    let out = Figures { hits: [], costs: [], melee: 0.0, health: (m[HP] + m[HP_BONUS]).max(5.0), effective: 0.0, regen: 0.0, gain: 5.0 + m[MR] / 5.0 + m[MS] / 3.0, pool: 100.0 + m[MAX_MANA] + (percent_of(m[STR + 2]) * 100.0).floor() }
+    let out = Figures { hits: [], costs: [], melee: 0.0, health: (m[HP] + m[HP_BONUS]).max(5.0), effective: 0.0, regen: 0.0, gain: 5.0 + m[MR] / 5.0 + m[MS] / 3.0, pool: 100.0 + m[MAX_MANA] + (percent_of(m[STR + 2]) * 100.0).floor(), poison: 0.0, venom: 0.0 }
+    let speed = std.num.clamp(w.speed.to_i64() + m[TIER].to_i64(), 0, 6).to_u64()
+    out.poison = m[POISON].max(0.0) * RATES[speed] * POISON_BY_HITS[speed] * 3.0
+    out.venom = m[POISON].max(0.0) * POISON_BY_SPELLS
     for s in k.spells {
         let sum: f64 = 0.0
         for b in s.blows {
             let power = if b.is_spell { spells } else { melee }
             sum += strike(b, w, m, power) * b.count * (if b.is_boosted { strong + crits } else { 1.0 })
         }
-        if s.id == 0 { out.melee = sum * RATES[std.num.clamp(w.speed.to_i64() + m[TIER].to_i64(), 0, 6).to_u64()] }
+        if s.id == 0 { out.melee = sum * RATES[speed] }
         out.hits.push(if s.blows.is_empty() { s.heal * out.health * (1.0 + m[HEAL] / 100.0) } else { sum })
         out.costs.push(cost_of(s, m))
     }

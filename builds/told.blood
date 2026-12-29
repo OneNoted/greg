@@ -38,17 +38,17 @@ priv fn told_points(p: Points, level: u64) -> str {
     "Skill points: ${std.text.join(each, "; ")}. ${p.spent()} of ${points_available(level)} used."
 }
 
-priv fn told_piece(w: Whole, slot: u64, tiers: Sizes, is_long: bool) -> str {
+priv fn told_piece(w: Whole, slot: u64, tiers: Sizes, shop: Shop, is_long: bool) -> str {
     let label = SLOTS[slot]
     match w.build.pieces[slot] {
         .Nothing => "$label: empty",
-        .Crafted(_) => "$label: a crafted item, whose stats are not counted",
         .Custom(_) => "$label: a made-up item, whose stats are not counted",
-        .Item(_) => {
-            let .Some(at) = w.worn.find_index({ g => g.slot == slot }) else { return "$label: an item that this version does not know" }
+        _ => {
+            let .Some(at) = w.worn.find_index({ g => g.slot == slot }) else { return if w.build.pieces[slot] is .Crafted(_) { "$label: a crafted item, whose stats are not counted" } else { "$label: an item that this version does not know" } }
             let g: view Gear = w.worn[at].gear
+            let recipe = if g.craft is .Some(c) { " (${told_craft(c, shop)}; durability ${thousands(g.wear)}${if is_long { "" } else { "; ${g.told_stats()}" }})" } else { "" }
             let powders = told_powders(w.build.powders[slot], tiers)
-            "$label: ${if is_long { g.told() } else { "${g.name}${if g.tier == "Mythic" { " (mythic)" } else { "" }}" }}${if powders == "" { "" } else { " with powders $powders" }}"
+            "$label: ${if is_long { g.told() } else { "${g.name}${if g.tier == "Mythic" { " (mythic)" } else { "" }}" }}$recipe${if powders == "" { "" } else { " with powders $powders" }}"
         },
     }
 }
@@ -58,14 +58,18 @@ priv fn told_spell(s: Spell, hit: f64, cost: f64) -> str {
     "${s.name} ${thousands(hit)}${if is_steady { " a second" } else if s.id == 0 { " a hit" } else { "" }}${if s.cost is .Some(_) { " for ${thousands(cost)} mana" } else { "" }}"
 }
 
-priv fn told_damage(s: Sight, r: Rhythm, o: Outcome, is_long: bool) -> str {
+priv fn told_spells(s: Sight, f: Figures, r: Rhythm, is_long: bool) -> str {
     let named: Vec<str> = []
     for n in 0..s.kit.spells.len() {
         let own: view Spell = s.kit.spells[n]
         if own.blows.is_empty() || !is_long && !(own.id == 0 && r.hits || r.lasting.contains(own.id) || r.casts.any({ c => c.0 == own.id })) { continue }
-        if own.id > 0 || is_long || r.hits { named.push(told_spell(own, s.figures.hits[n], s.figures.costs[n])) }
+        if own.id > 0 || is_long || r.hits { named.push(told_spell(own, f.hits[n], f.costs[n])) }
     }
-    "Damage: about ${thousands(o.damage)} a second in a normal fight. ${std.text.join(named, ", ")}${if r.hits || is_long { ". Main attack ${thousands(s.figures.melee)} a second" } else { "" }}."
+    std.text.join(named, ", ")
+}
+
+priv fn told_damage(s: Sight, r: Rhythm, o: Outcome, is_long: bool) -> str {
+    "Damage: about ${thousands(o.damage)} a second in a normal fight. ${told_spells(s, s.figures, r, is_long)}${if r.hits || is_long { ". Main attack ${thousands(s.figures.melee)} a second" } else { "" }}."
 }
 
 priv fn told_mana(o: Outcome) -> str {
@@ -95,10 +99,10 @@ priv fn told_tree(w: Whole, on: Vec<u64>, is_long: bool) -> str {
     "${on.len()} abilities (${std.text.join(["${s.0} ${s.1}" for s in schools], ", ")})${if known.is_empty() { "" } else { ", ${if is_long { "" } else { "with " }}${std.text.join(known, ", ")}" }}"
 }
 
-pub fn told_build(w: Whole, d: Data, why: Vec<str>, is_long: bool) -> str {
-    let out: Vec<str> = [verdict(why, w.unsure)]
+pub fn told_build(w: Whole, d: Data, why: Vec<str>, is_long: bool, is_poison: bool = false) -> str {
+    let out: Vec<str> = [verdict(why, w.unsure, saving_tome(w, d.stock.sets, d.books.gear))]
     let class = whole_class(w)
-    let pieces = [told_piece(w, slot, d.sizes, is_long) for slot in 0..9u64]
+    let pieces = [told_piece(w, slot, d.sizes, d.shop, is_long) for slot in 0..9u64]
     let (style, usual) = styled(w, d, "", class, false)
     out.push("${if class == "" { "A build without a known class" } else { "${titled(class)}, ${style.name}" }}, level ${w.build.level}")
     out.push(if is_long { "- ${std.text.join(pieces, "\n- ")}" } else { "Gear: ${std.text.join(pieces, "; ")}." })
@@ -108,6 +112,12 @@ pub fn told_build(w: Whole, d: Data, why: Vec<str>, is_long: bool) -> str {
     let o = outcome_of(s.kit, s.figures, r, goal_of("", w.build.level).fight)
     out.push("${if w.on.is_empty() { "No ability tree in the link. Counted here with the usual one of ${style.name}: " } else { "Ability tree: " }}${told_tree(w, usual, is_long)}.")
     out.push(told_damage(s, r, o, is_long))
+    if !s.buffs.is_empty() {
+        let high = outcome_of(s.peak_kit, s.peak, r, goal_of("", w.build.level).fight)
+        out.push("Only for the moments when every buff and shield is up at once (${std.text.join(s.buffs, ", ")}): about ${thousands(high.damage)} a second${if s.peak.effective > s.figures.effective * 1.02 { " and ${thousands(s.peak.effective)} effective health" } else { "" }}.${if is_long { " Then: ${told_spells(s, s.peak, r, true)}." } else { "" }}")
+    }
+    let poison = s.figures.venom / 2.0
+    if poison > 0.0 && (is_long || is_poison) { out.push("Poison: ${thousands(poison)} per 3 seconds on the gear. WynnBuilder counts that as Total Poison DPS ${thousands(s.figures.poison + s.figures.venom)}, ${thousands(s.figures.poison)} melee and ${thousands(s.figures.venom)} spell, on top of the damage above.") }
     out.push("Health: ${thousands(s.figures.health)}, effective ${thousands(s.figures.effective)}, regen ${thousands(s.figures.regen)}, life steal ${thousands(s.marks[LS])}.${if is_long { let guards = guards_of(s.marks); " Elemental defences: ${std.text.join(["${ELEMENTS_TOLD[e]} ${thousands(guards[e])}" for e in 0..5u64], ", ")}." } else { "" }}")
     out.push(told_mana(o))
     out.push(weak_spots(s, o, w.build.level))
@@ -115,6 +125,6 @@ pub fn told_build(w: Whole, d: Data, why: Vec<str>, is_long: bool) -> str {
     if is_long { out.push(totals(w, d.stock.sets)) }
     let named: Vec<str> = []
     for a in w.build.aspects { if a is .Some(pair) { for k in w.aspects { if k.id == pair.0 { named.push("${k.name} (tier ${pair.1})") } } } }
-    out.push("${if w.tomes.is_empty() { "No tomes" } else { "Tomes: ${std.text.join([t.1.name.clone() for t in w.tomes], ", ")}" }}${if named.is_empty() { ", no aspects" } else { ". Aspects: ${std.text.join(named, ", ")}" }}. Stats are best rolls, and abilities that have to be switched on or charged are not counted.")
+    out.push("${if w.tomes.is_empty() { "No tomes" } else { "Tomes: ${std.text.join([t.1.name.clone() for t in w.tomes], ", ")}" }}${if named.is_empty() { ", no aspects" } else { ". Aspects: ${std.text.join(named, ", ")}" }}. Stats are best rolls. The other numbers leave out abilities that have to be switched on or charged.")
     std.text.join(out, "\n")
 }

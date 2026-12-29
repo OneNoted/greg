@@ -9,9 +9,9 @@ const LONGEST = 3_000
 const LOOKS_AFTER = [4_000, 4_000, 6_000, 10_000, 20_000, 30_000]
 const CHANGES = /^(READY|INTERACTION_CREATE|GUILD_(CREATE|UPDATE|DELETE|ROLE_)|CHANNEL_(CREATE|UPDATE|DELETE))/
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
-const matters = (type, { author, content, referenced_message }, me) => type === 'MESSAGE_CREATE'
-  ? !author.bot && (content.includes(me) || referenced_message?.author?.id === me)
-  : CHANGES.test(type)
+const matters = (type, { author, content, referenced_message, user }, me) => type === 'MESSAGE_CREATE'
+  ? !author.bot && (content.includes(me) || content.includes('<@&') || referenced_message?.author?.id === me)
+  : CHANGES.test(type) || type === 'GUILD_MEMBER_UPDATE' && user?.id === me
 
 export class Gate extends DurableObject {
   #gateway

@@ -2,8 +2,8 @@ namespace builds
 
 pub const SLOTS: [str; 9] = ["helmet", "chestplate", "leggings", "boots", "ring", "ring", "bracelet", "necklace", "weapon"]
 pub const WEAPON: u64 = 8
-priv const CRAFTED_BITS: u64 = 102
-priv const CRAFTED_WEAPON_BITS: u64 = 108
+pub const CRAFTED_BITS: u64 = 102
+pub const CRAFTED_WEAPON_BITS: u64 = 108
 priv const FORMAT: u64 = 12
 priv const ELEMENTS: str = "etwfa"
 

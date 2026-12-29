@@ -1,6 +1,6 @@
 namespace builds
 
-pub struct Data { pub stock: Stock, pub books: Stock, pub aspects: [u8], pub tree: [u8], pub majors: [u8], pub sizes: Sizes, pub names: Map<str, u64> }
+pub struct Data { pub stock: Stock, pub books: Stock, pub aspects: [u8], pub tree: [u8], pub majors: [u8], pub shop: Shop, pub sizes: Sizes, pub names: Map<str, u64> }
 
 pub fn titled(class: str) -> str { if class == "" { "" } else { "${class[0..1].upper()}${class[1..]}" } }
 
@@ -49,7 +49,10 @@ pub fn whole_of(b: Build, d: Data) -> Whole {
         match b.pieces[slot] {
             .Nothing => {},
             .Item(id) => if d.stock.find(id) is .Some(g) { out.worn.push(Worn { slot, gear: g }) } else { out.lost.push("The $label is an item that this version of the game does not have") },
-            .Crafted(_) => out.unsure.push(if slot == WEAPON { "the crafted weapon, its aspects and abilities" } else { "the crafted $label" }),
+            .Crafted(bits) => {
+                let made: Option<Gear> = if (try craft_in(bits, slot == WEAPON)) is .Ok(c) { crafted_gear(c, d.shop) } else { .None }
+                if made is .Some(g) { out.worn.push(Worn { slot, gear: g }) } else { out.unsure.push(if slot == WEAPON { "the crafted weapon, its aspects and abilities" } else { "the crafted $label" }) }
+            },
             .Custom(_) => { out.has_custom = true; out.unsure.push(if slot == WEAPON { "the made-up weapon, its aspects and abilities" } else { "the made-up $label" }) },
         }
     }
@@ -85,7 +88,7 @@ pub fn whole_class(w: Whole) -> str {
 
 pub fn tree_of(w: Whole) -> Vec<u64> { [n for n in 0..w.nodes.len() if w.nodes[n].cost > 0 && !w.extras.contains(n) && w.on.contains(w.nodes[n].id)] }
 
-pub struct Sight { pub kit: Kit, pub figures: Figures, pub marks: Vec<f64> }
+pub struct Sight { pub kit: Kit, pub figures: Figures, pub marks: Vec<f64>, pub peak_kit: Kit, pub peak: Figures, pub buffs: Vec<str> }
 
 pub fn sight_of(w: Whole, d: Data, on: Vec<u64>) -> Sight {
     let kit = kit_of(w.nodes, ordered_nodes(w.nodes, on, w.extras), d.names)
@@ -97,9 +100,13 @@ pub fn sight_of(w: Whole, d: Data, on: Vec<u64>) -> Sight {
     }
     for t in w.tomes { add_marks(mut m, marks_of(t.1, d.names), 1.0) }
     for s in worn_sets(w, d.stock.sets) { add_marks(mut m, marks_of(d.stock.sets[s.0].bonuses[s.1], d.names), 1.0) }
-    add_marks(mut m, kit.marks, 1.0)
     let ends = points_of(w, d.stock.sets).ends
     for p in 0..5u64 { m[STR + p] = ends[p].to_f64() }
-    let figures = figures_of(kit, arms, m, w.build.level)
-    Sight { kit, figures, marks: m }
+    let order = ordered_nodes(w.nodes, on, w.extras)
+    let peak_kit = kit_of(w.nodes, order, d.names, true)
+    let charged = m.clone()
+    add_marks(mut charged, peak_kit.marks, 1.0)
+    add_marks(mut m, kit.marks, 1.0)
+    let (figures, peak) = (figures_of(kit, arms, m, w.build.level), figures_of(peak_kit, arms, charged, w.build.level))
+    Sight { kit, figures, marks: m, peak_kit, peak, buffs: buffs_in(w.nodes, order) }
 }

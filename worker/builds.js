@@ -1,7 +1,7 @@
 import module from './builds.wasm'
 
 const HOME = 'https://wynnbuilder.github.io/'
-const FILES = ['items', 'tomes', 'aspects', 'atree', 'encoding_consts', 'majid']
+const FILES = ['items', 'tomes', 'aspects', 'atree', 'encoding_consts', 'majid', 'ingreds', 'recipes']
 const LETTERS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+-'
 const OLD_FORMATS = 11
 const DAY = 86_400_000
@@ -33,21 +33,31 @@ const data = async version => {
   return kept.get(version)
 }
 
-export const build = async request => {
-  const names = await versions(), latest = names.length - 1
-  const at = n => LETTERS.indexOf(request.hash?.[n])
-  const isNew = request.hash && at(0) > OLD_FORMATS
-  const version = isNew ? (at(1) + at(2) * 64) & 1_023 : latest
-  if (!names[version]) return JSON.stringify({ why: 'That link is damaged, or from a version of WynnBuilder that is newer than its data' })
-  const files = await data(version)
+const pause = () => new Promise(resolve => setTimeout(resolve))
+
+const answer = (files, request) => {
   let said
   const { exports } = new WebAssembly.Instance(module, { env: { js_answer: (at, size) => { said = new TextDecoder().decode(new Uint8Array(exports.memory.buffer, at >>> 0, size >>> 0)) } } })
   exports.__wasm_call_ctors?.()
-  const lent = [encoder.encode(JSON.stringify({ ...request, latest })), ...files].map(bytes => {
+  const lent = [encoder.encode(JSON.stringify(request)), ...files].map(bytes => {
     const place = exports.blood_alloc(bytes.length + 1, 16) >>> 0
     new Uint8Array(exports.memory.buffer).set(bytes, place)
     return [place, bytes.length]
   })
   exports.builds_ask(...lent.flat())
-  return said
+  return JSON.parse(said)
+}
+
+export const build = async asked => {
+  const names = await versions(), request = { ...asked, latest: names.length - 1 }
+  const at = n => LETTERS.indexOf(request.hash?.[n])
+  const isNew = request.hash && at(0) > OLD_FORMATS
+  const version = isNew ? (at(1) + at(2) * 64) & 1_023 : request.latest
+  if (!names[version]) return JSON.stringify({ why: 'That link is damaged, or from a version of WynnBuilder that is newer than its data' })
+  const files = await data(version)
+  const { said, why, next, open } = answer(files, request)
+  if (!next) return JSON.stringify({ said, why })
+  await pause()
+  const crafted = answer(files, { ...request, what: 'forge', hash: next, items: [], open }).said
+  return JSON.stringify({ said: crafted ? `${said}\n\n${crafted}` : said, why })
 }

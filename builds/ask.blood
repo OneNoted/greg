@@ -19,19 +19,24 @@ pub struct Ask {
     pub powders: str = ""
     pub count: u64 = 8
     pub slots: Vec<str> = []
-    pub mythics: bool = false
+    pub mythics: bool = true
     pub wish: str = ""
     pub archetype: str = ""
     pub without: Vec<str> = []
+    pub open: Vec<u64> = []
 }
 
 @derive(std.Json)
-pub struct Reply { pub said: str = "", pub why: str = "" }
+pub struct Reply { pub said: str = "", pub why: str = "", pub next: str = "", pub open: Vec<u64> = [] }
+
+priv const WORTH_FORGING: f64 = 0.08
 
 priv fn empty_build(d: Data, latest: u64) -> Build {
     let out = Build { version: latest, pieces: [], powders: [], tomes: [], points: [], level: d.sizes.max_level, aspects: [], tree: [] }
     for _ in 0..9u64 { out.pieces.push(.Nothing); out.powders.push([]) }
     for _ in 0..5u64 { out.points.push(.None) }
+    for _ in 0..d.sizes.tomes { out.tomes.push(.None) }
+    for _ in 0..d.sizes.aspects { out.aspects.push(.None) }
     out
 }
 
@@ -44,7 +49,7 @@ priv fn put_in(mut b: Build, a: Ask, d: Data) -> Vec<u64> fails { Broken } {
         b.pieces[slot] = .Item(g.id)
         b.powders[slot] = []
         given.push(slot)
-        if slot == WEAPON && class_before != "" && class_before != class_for(g.kind) { b.aspects = []; b.tree = [] }
+        if slot == WEAPON && class_before != "" && class_before != class_for(g.kind) { b.aspects = [.None for _ in 0..d.sizes.aspects]; b.tree = [] }
     }
     if a.powders != "" { b.powders[WEAPON] = powders_of(a.powders, d.sizes)? }
     if a.level > 0 { b.level = a.level }
@@ -62,38 +67,45 @@ priv fn open_slots(a: Ask, w: Whole, given: Vec<u64>, without: Vec<str>) -> Vec<
 
 priv fn refuse(before: str, why: Vec<str>) fails { Broken } { if !why.is_empty() { fail Broken { why: "$before: ${std.text.join(why, ". ")}" } } }
 
-priv fn made(a: Ask, d: Data) -> str fails { Broken } {
+priv struct Made { said: str, next: str, open: Vec<u64> }
+
+priv fn made(a: Ask, d: Data) -> Made fails { Broken } {
+    let is_forge = a.what == "forge"
     let b = if a.hash != "" { read_build(a.hash, d.sizes)? } else { empty_build(d, a.latest) }
     let given = put_in(mut b, a, d)?
     let said = plain("${a.wish} ${std.text.join(a.by, " ")} ${a.archetype}")
     let without = [w.trim().lower() for w in a.without if w.trim() != ""]
     let goal = goal_of(said, b.level)
-    let has_mythics = a.mythics || says(said, ["mythic"][..]) && !refuses(said, "mythic")
+    let wish = Wish { slots: [], stays: [], goal: goal.clone(), rhythm: Rhythm { casts: [], lasting: [], hits: false }, on: [], without: without.clone(), has_mythics: a.mythics && !refuses(said, "mythic"), has_tomes: !refuses(said, "tome"), has_aspects: !refuses(said, "aspect"), has_crafts: is_forge }
     if b.pieces[WEAPON] is .Nothing {
         let named = class_in(plain(a.class))
-        let class = if named == "" { class_in(said) } else { named }
+        let class: str = if named == "" { class_in(said) } else { named }
+        if class == "" { class = if goal.is_poison { "shaman" } else if goal.life > 0.9 { "warrior" } else { "" } }
         if class == "" { fail Broken { why: "Say the class, or put the weapon into items" } }
-        let own = armed(d, class, said, Wish { slots: [], stays: [], goal: goal.clone(), rhythm: Rhythm { casts: [], lasting: [], hits: false }, on: [], without: without.clone(), has_mythics }, b.level) ?? fail Broken { why: "There is no weapon for that class and level" }
+        let own = armed(d, class, said, wish, b.level) ?? fail Broken { why: "There is no weapon for that class and level" }
         b.pieces[WEAPON] = .Item(own.id)
     }
     let old = whole_of(b, d)
     let class = whole_class(old)
     if class == "" { fail Broken { why: "The weapon in that link is crafted or made up, so I can't work with it" } }
-    let slots = open_slots(a, old, given, without)
+    let slots: Vec<u64> = if is_forge { [slot for slot in a.open if slot < WEAPON] } else { open_slots(a, old, given, without) }
     for slot in slots { b.pieces[slot] = .Nothing; b.powders[slot] = [] }
     b.points = [.None for _ in 0..5u64]
     let whole = whole_of(b, d)
-    let (style, on) = styled(whole, d, said, class, a.archetype != "")
+    let (style, on) = styled(whole, d, said, class, a.archetype != "" && !is_forge)
     b.tree = tree_bits(whole.nodes, on)
     whole = whole_of(b, d)
     if a.what == "make" { refuse("That build would not be legal, so there is no link", problems(whole, d.stock.sets, d.books.gear, d.sizes))? }
     refuse("What stays in the build is not legal, so name those slots in slots too, or fix it first", rule_problems(whole, d.stock.sets, d.sizes))?
     if a.hash != "" && !a.slots.is_empty() && slots.len() < 8 { for g in old.worn { if slots.contains(g.slot) { without.push(g.gear.name.lower()) } } }
-    let stays = [g.gear.id for g in old.worn if slots.contains(g.slot)]
-    let done = whole_of(solve(d, whole, Wish { slots, stays, goal, rhythm: rhythm_of(style), on, without, has_mythics }, class)?, d)
+    let stays: Vec<u64> = if is_forge { [] } else { [g.gear.id for g in old.worn if slots.contains(g.slot)] }
+    let own = solve(d, whole, Wish { slots: slots.clone(), stays, rhythm: rhythm_of(style), on, without, ..wish.clone() }, class, if is_forge { .Some(old) } else { .None })?
+    if is_forge && own.worth < own.before + WORTH_FORGING { return Made { said: "", next: "", open: [] } }
+    let done = whole_of(own.build, d)
     let why = problems(done, d.stock.sets, d.books.gear, d.sizes)
     refuse("That build would not be legal, so there is no link", why)?
-    "Link: https://wynnbuilder.github.io/builder/#${write_build(done.build, d.sizes)}\n${told_build(done, d, why, false)}"
+    let hash = write_build(done.build, d.sizes)
+    Made { said: "${if is_forge { "The same with crafted items, which have to be made and repaired" } else { "Link" }}: https://wynnbuilder.github.io/builder/#$hash\n${told_build(done, d, why, false, goal.is_poison)}", next: if is_forge || a.what == "make" || refuses(said, "craft") { "" } else { hash }, open: slots }
 }
 
 priv fn looked_at(a: Ask, d: Data) -> str fails { Broken } {
@@ -102,15 +114,15 @@ priv fn looked_at(a: Ask, d: Data) -> str fails { Broken } {
 }
 
 @export("builds_ask")
-pub fn on_ask(asked: [u8], items: [u8], tomes: [u8], aspects: [u8], tree: [u8], sizes: [u8], majors: [u8]) needs { Js } {
+pub fn on_ask(asked: [u8], items: [u8], tomes: [u8], aspects: [u8], tree: [u8], sizes: [u8], majors: [u8], parts: [u8], recipes: [u8]) needs { Js } {
     let reply = Reply {}
     try {
         let a = std.json.decode_bytes<Ask>(asked) catch { std.json.Bad { .. } => fail Broken { why: "The request does not fit" } }
-        let d = Data { stock: stock_of(items, "items"), books: stock_of(tomes, "tomes"), aspects, tree, majors, names: mark_names(), sizes: std.json.decode_bytes<Sizes>(sizes) catch { std.json.Bad { .. } => Sizes {} } }
+        let d = Data { stock: stock_of(items, "items"), books: stock_of(tomes, "tomes"), aspects, tree, majors, shop: shop_of(parts, recipes), names: mark_names(), sizes: std.json.decode_bytes<Sizes>(sizes) catch { std.json.Bad { .. } => Sizes {} } }
         reply.said = match a.what {
             "read" => looked_at(a, d)?,
             "items" => listed(a, d)?,
-            "make" | "solve" => made(a, d)?,
+            "make" | "solve" | "forge" => { let own = made(a, d)?; reply.next = own.next.clone(); reply.open = own.open.clone(); own.said.clone() },
             _ => fail Broken { why: "what is one of read, items, make, solve" },
         }
     } catch { Broken { why } => reply.why = why }

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, test } from 'bun:test'
-import { ADA, BEN, EVE, GENERAL, LOBBY, MOD, MODS, OTHER, OWNER, PLAZA, RANDOM, SERVER, SPECTATOR, Town, ZOE, ME, MODERATOR, SOFT, id } from './discord.js'
+import { ADA, BEN, EVE, GENERAL, LOBBY, MOD, MODS, OTHER, OWNER, PLAZA, RANDOM, SERVER, SPECTATOR, Town, ZOE, ME, MODERATOR, SOFT, id, idNow } from './discord.js'
 
 let town
 let folder
@@ -313,6 +313,17 @@ test('he compares guilds and players in one go, and sums up a season', async () 
   assert.match(seen(), /So this is all time:.{1,6}Minecraft name Stranger/)
   assert.match(seen(), /Give days like 2026-12-01/)
   assert.deepEqual(town.pictures.map(([name]) => name), ['season-rating-of-sequoia-and-avicia.png'])
+})
+
+test('he knows the level of each class and the places on leaderboards', async () => {
+  town.script.push([['stats', { what: 'classes', name: 'Evelyn' }], ['stats', { what: 'classes', name: 'Evelyn, AdaPlays' }], ['stats', { what: 'places', name: 'Evelyn, AdaPlays' }], ['stats', { what: 'places', name: 'Evelyn, Stranger' }]], 'eve.')
+  town.ask(EVE, 'who has the higher single class level and the better average leaderboard position')
+  await answered(0)
+  assert.match(seen(), /Evelyn: mage 121, shaman 98\..{0,120}Characters of Evelyn, right now.{0,80}mage \(Storm\) \| 121 \| 900 \| 30 \| 50.{0,20}shaman \| 98/)
+  assert.match(seen(), /AdaPlays hide their characters in the settings of Wynncraft, so their class levels are unknown, not low/)
+  assert.match(seen(), /Average place on the 2 boards that have all of them, lower is better: Evelyn 200, AdaPlays 125/)
+  assert.match(seen(), /namelessCompletion \| 100 \| 200.{0,10}warsCompletion \| 300 \| 50/)
+  assert.match(seen(), /Stranger is on 0 boards.{0,120}nothing to compare/)
 })
 
 test('he knows who is who in the game, but only for people of this server', async () => {
@@ -1048,6 +1059,33 @@ test('he reads, searches and makes builds', async () => {
   assert.match(link, /#C10/)
 })
 
+test('poison counts as damage, and mythics are in unless they are not wanted', async () => {
+  const made = []
+  const next = body => { made.push(JSON.stringify(body.messages.findLast(({ role }) => role === 'user'))); return made.length === 1 ? [['wynnbuilder', { what: 'solve', class: 'assassin', wish: 'epic posion build, no mythics' }]] : 'done.' }
+  town.script.push([['wynnbuilder', { what: 'solve', class: 'assassin', wish: 'epic posion build' }]], next, next)
+  town.ask(ADA, 'make me a posion build')
+  await answered(0)
+  assert.match(made[0], /weapon: Adder \(mythic\)/)
+  assert.match(made[0], /Poison: 3,900 per 3 seconds on the gear\. WynnBuilder counts that as Total Poison DPS 31,984, 24,184 melee and 7,800 spell/)
+  assert.match(made[1], /weapon: Butter Knife/)
+  assert.doesNotMatch(made[1], /Poison:/)
+})
+
+test('he makes crafted items too, reads them back, and says how to make them', async () => {
+  let made, again
+  const last = body => JSON.stringify(body.messages.findLast(({ role }) => role === 'user'))
+  town.script.push([['wynnbuilder', { what: 'solve', class: 'assassin', wish: 'highest hp' }]],
+    body => { made = last(body); return [['wynnbuilder', { what: 'read', link: made.match(/https:\/\/wynnbuilder[^\\"\s]+/g)[1] }]] },
+    body => { again = last(body); return 'done.' })
+  town.ask(ADA, 'as much hp as possible')
+  await answered(0)
+  assert.match(made, /The same with crafted items, which have to be made and repaired/)
+  const craft = /helmet: Crafted helmet \(armouring level 117-119, tier 3 materials, ingredients row by row: [^;]+; durability (\d+); health 4205, health bonus (\d+)/.exec(made)
+  assert.ok(Number(craft[1]) >= 40 && Number(craft[2]) >= 5_000)
+  assert.match(again, /LEGAL/)
+  assert.match(again, new RegExp(`Crafted helmet.*health bonus ${craft[2]}`))
+})
+
 test('he neither makes nor blesses an illegal build', async () => {
   const link = 'https://wynnbuilder.github.io/builder/#'
   town.script.push([['wynnbuilder', { what: 'make', items: ['Coral', 'Moon', 'Twig'] }], ['wynnbuilder', { what: 'make', items: ['Coral', 'Coral', 'Twig'] }], ['wynnbuilder', { what: 'make', items: ['Twig'], powders: 'a6a6a6a6' }], ['wynnbuilder', { what: 'make', items: ['Twig'], level: 90 }], ['wynnbuilder', { what: 'read', link: link + 'C101000000000G10C0000000102' }], ['wynnbuilder', { what: 'read', link: link + 'C1010000000000000000000010GU00' }]], 'no.')
@@ -1155,6 +1193,37 @@ test('what he misses while he restarts still gets an answer, once', async () => 
   town.script.length = 0
   assert.equal(replies().length, 1)
 }, 20_000)
+
+test('a ping of the role that carries his name is a ping', async () => {
+  const [own, foreign] = [id(), id()]
+  await town.change({ roles: [{ id: own, name: 'greg', permissions: '0', position: 2, managed: true, tags: { bot_id: ME } }, { id: foreign, name: 'Raiders', permissions: '0', position: 3 }], channels: [], counts: { [own]: 1, [foreign]: 5 }, members: [] })
+  town.message(EVE, `<@&${foreign}> who is up for a raid?`)
+  town.script.push('Here.')
+  const { id: asked } = town.message(EVE, `<@&${own}> you there?`)
+  assert.equal((await answered(0)).message_reference.message_id, asked)
+  await town.panel(OWNER)
+  assert.equal(town.asked.length, 1)
+  assert.ok(seen().includes('you there?') && !seen().includes(own))
+})
+
+test('who calls him before he is let in gets an answer, once', async () => {
+  const [den, attic] = [id(), id()]
+  const room = (at, name) => ({ id: at, type: 0, name, parent_id: null, nsfw: false, permission_overwrites: [] })
+  Object.assign(town.messages, { [den]: [], [attic]: [] })
+  town.miss(EVE, `<@${ME}> an old question`, attic)
+  const early = town.miss(EVE, `<@${ME}> can you see this?`, den, idNow())
+  town.script.push('Now I can.')
+  await town.change({ roles: [], channels: [room(den, 'den'), room(attic, 'attic')], counts: {}, members: [] })
+  const replies = at => town.posts(at)
+  assert.equal((await town.until(() => replies(den)[0], 'an answer after he is let in')).message_reference.message_id, early)
+  const second = town.miss(EVE, `<@${ME}> and now?`, den, idNow())
+  town.script.push('Still.')
+  town.promote()
+  assert.equal((await town.until(() => replies(den)[1], 'an answer after he got a role')).message_reference.message_id, second)
+  town.promote()
+  await town.panel(OWNER)
+  assert.deepEqual([replies(den).length, replies(attic).length, town.asked.length], [2, 0, 2])
+})
 
 test('limits hold, and only the first refusal is shown', async () => {
   assert.match((await town.fill(OWNER, 'g:limits', limits({ user_minute: '1' }))).text, /Saved/)

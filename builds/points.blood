@@ -100,7 +100,7 @@ priv fn searched(worn: Vec<Load>, weapon: Option<Load>, given: [i64; 5], most: [
 
 pub fn least_points(worn: Vec<Load>, weapon: Option<Load>, given: [i64; 5]) -> Need { searched(worn, weapon, given, [MOST_IN_ONE; 5], NO_LIMIT) ?? Need { assigned: [0; 5], total: 0 } }
 
-priv fn floor_of(worn: Vec<Load>, weapon: Load) -> Need {
+pub fn floor_of(worn: Vec<Load>, weapon: Load) -> Need {
     let out = Need { assigned: [0; 5], total: 0 }
     for p in 0..5u64 {
         let sum: i64 = 0

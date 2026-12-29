@@ -1,0 +1,112 @@
+namespace builds
+
+pub const LEAST_WEAR: f64 = 40.0
+priv const WEAR_PRICE: f64 = 0.02
+priv const SEEDS: u64 = 26
+priv const POOL: u64 = 70
+priv const KEPT: u64 = 6
+priv const MOST_ROUNDS: u64 = 30
+priv const TOP_TIER: u64 = 3
+
+pub struct Prices { pub slopes: Vec<f64>, pub have: [f64; 5], pub spare: f64, pub cheap: f64, pub dear: f64 }
+
+@derive(Copy)
+priv struct Bit { id: u64, plus: f64, minus: f64, wear: f64, needs: [f64; 5], mods: [f64; 6] }
+
+priv const EMPTY: Bit = Bit { id: 4_000, plus: 0.0, minus: 0.0, wear: 0.0, needs: [0.0; 5], mods: [0.0; 6] }
+
+priv fn worth_of_part(p: Ingredient, slopes: Vec<f64>, names: Map<str, u64>) -> (f64, f64) {
+    let (plus, minus): (f64, f64) = (0.0, 0.0)
+    for r in p.rolls { if names.get_cloned(r.name) is .Some(at) { plus += slopes[at] * r.high; minus += slopes[at] * r.low } }
+    (plus, minus)
+}
+
+priv fn bits_for(s: Shop, skill: str, level: u64, p: Prices, names: Map<str, u64>) -> Vec<Bit> {
+    let (all, out): (Vec<Bit>, Vec<Bit>) = ([], [EMPTY])
+    for i in s.parts {
+        if i.level > level || i.powder is .Some(_) || !i.skills.contains(skill) { continue }
+        let (plus, minus) = worth_of_part(i, p.slopes, names)
+        let own = Bit { id: i.id, plus, minus, wear: i.wear, needs: i.needs, mods: i.mods }
+        if own.mods != [0.0; 6] { out.push(own) } else if plus > 0.0 { all.push(own) }
+    }
+    all.sort_by { x, y => down(x.plus + x.wear * WEAR_PRICE / 40.0, y.plus + y.wear * WEAR_PRICE / 40.0) }
+    for own in all.slice(0, std.num.min(all.len(), POOL)) { out.push(own) }
+    out
+}
+
+priv fn price_of(picked: [Bit; 6], base_wear: f64, p: Prices) -> f64 {
+    let mods: [[f64; 6]; 6] = [[0.0; 6]; 6]
+    for n in 0..PARTS { mods[n] = picked[n].mods }
+    let power = strengths(mods)
+    let (sum, wear): (f64, f64) = (0.0, base_wear)
+    let needs: [f64; 5] = [0.0; 5]
+    for n in 0..PARTS {
+        let own = picked[n]
+        sum += power[n] / 100.0 * (if power[n] >= 0.0 { own.plus } else { own.minus })
+        wear += own.wear
+        for k in 0..5u64 { needs[k] += own.needs[k] * power[n] / 100.0 }
+    }
+    if wear < LEAST_WEAR { sum -= (LEAST_WEAR - wear) * WEAR_PRICE }
+    let over: f64 = 0.0
+    for k in 0..5u64 { over += (needs[k] - p.have[k]).max(0.0); sum -= (needs[k] - 100.0).max(0.0) * p.dear }
+    sum - over.min(p.spare) * p.cheap - (over - p.spare).max(0.0) * p.dear
+}
+
+priv fn climbed(start: [Bit; 6], pool: Vec<Bit>, wear: f64, p: Prices) -> ([Bit; 6], f64) {
+    let (now, best) = (start, price_of(start, wear, p))
+    for _ in 0..MOST_ROUNDS {
+        let (next, before) = (now, best)
+        for at in 0..PARTS { for own in pool {
+            let one = now
+            one[at] = own
+            let value = price_of(one, wear, p)
+            if value > best { best = value; next = one }
+        } }
+        for a in 0..PARTS { for b in a + 1..PARTS {
+            let one = now
+            one[a] = now[b]
+            one[b] = now[a]
+            let value = price_of(one, wear, p)
+            if value > best { best = value; next = one }
+        } }
+        if best <= before + 0.000_01 { break }
+        now = next
+    }
+    (now, best)
+}
+
+priv fn plan_for(s: Shop, kind: str, level: u64) -> Option<view Plan> {
+    let best: Option<u64> = .None
+    for n in 0..s.recipes.len() { if s.recipes[n].kind == kind && s.recipes[n].high <= level && (if best is .Some(b) { s.recipes[n].high > s.recipes[b].high } else { true }) { best = .Some(n) } }
+    if best is .Some(n) { .Some(s.recipes[n]) } else { .None }
+}
+
+pub fn forged(s: Shop, kinds: Vec<str>, level: u64, p: Prices, names: Map<str, u64>) -> Vec<Gear> {
+    let out: Vec<Gear> = []
+    let seen: Vec<str> = []
+    let dice: u64 = 0x2545_F491_4F6C_DD1D
+    for kind in kinds {
+        let plan = plan_for(s, kind, level) ?? continue
+        if seen.contains(plan.skill) { continue }
+        seen.push(plan.skill.clone())
+        let pool = bits_for(s, plan.skill, plan.high, p, names)
+        let wear = plan.wear * material_worth(plan.amounts, [TOP_TIER; 2])
+        let found: Vec<([Bit; 6], f64)> = []
+        for seed in 0..SEEDS {
+            let start: [Bit; 6] = [EMPTY; 6]
+            if seed > 0 { for n in 0..PARTS { start[n] = pool[roll(mut dice, pool.len())] } }
+            let own = climbed(start, pool, wear, p)
+            if own.1 > 0.0 && !found.any({ f => (f.1 - own.1).abs() < 0.000_1 }) { found.push(own) }
+        }
+        found.sort_by { x, y => down(x.1, y.1) }
+        found.truncate(KEPT)
+        for f in found { for other in kinds {
+            let own = plan_for(s, other, level) ?? continue
+            if own.skill != plan.skill { continue }
+            let craft = Craft { parts: [NO_PART; 6], recipe: own.id, tiers: [TOP_TIER; 2], speed: 1 }
+            for n in 0..PARTS { craft.parts[n] = f.0[n].id }
+            if crafted_gear(craft, s) is .Some(g) { if g.wear >= LEAST_WEAR { out.push(g) } }
+        } }
+    }
+    out
+}

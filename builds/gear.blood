@@ -7,7 +7,7 @@ pub struct Stat { pub name: str, pub value: f64 }
 @derive(Copy)
 pub struct Load { pub needs: [i64; 5], pub gives: [i64; 5], pub lifts: [bool; 5] }
 
-pub struct Gear { pub id: u64, pub name: str, pub kind: str, pub tier: str, pub level: u64, pub class: str, pub slots: u64, pub speed: str, pub dps: f64, pub stats: Vec<Stat>, pub majors: Vec<str>, pub limits: str, pub load: Load, pub hits: [(f64, f64); 6], pub set: Option<u64>, pub moved: Option<u64> }
+pub struct Gear { pub id: u64, pub name: str, pub kind: str, pub tier: str, pub level: u64, pub class: str, pub slots: u64, pub speed: str, pub dps: f64, pub stats: Vec<Stat>, pub majors: Vec<str>, pub limits: str, pub load: Load, pub hits: [(f64, f64); 6], pub set: Option<u64>, pub moved: Option<u64>, pub late: [i64; 5], pub soaked: Vec<u64>, pub craft: Option<Craft>, pub wear: f64 }
 
 pub struct SetOf { pub name: str, pub items: Vec<str>, pub bonuses: Vec<Gear>, pub banned: Vec<bool> }
 
@@ -42,7 +42,7 @@ priv fn range_of(said: str) -> (f64, f64) {
 priv struct Fixed { raw: f64 = 0.0 }
 
 priv fn gear_of(move c: std.json.Cursor, always_fixed: bool = false) -> Gear {
-    let g = Gear { id: 0, name: "", kind: "", tier: "", level: 0, class: "", slots: 0, speed: "", dps: 0.0, stats: [], majors: [], limits: "", load: Load { needs: [0; 5], gives: [0; 5], lifts: [false; 5] }, hits: [(0.0, 0.0); 6], set: .None, moved: .None }
+    let g = Gear { id: 0, name: "", kind: "", tier: "", level: 0, class: "", slots: 0, speed: "", dps: 0.0, stats: [], majors: [], limits: "", load: Load { needs: [0; 5], gives: [0; 5], lifts: [false; 5] }, hits: [(0.0, 0.0); 6], set: .None, moved: .None, late: [0; 5], soaked: [], craft: .None, wear: 0.0 }
     let is_fixed = always_fixed
     let exact: Vec<str> = []
     while (c.next_field() catch { std.json.Bad { .. } => .None }) is .Some(f) {
@@ -152,7 +152,9 @@ pub fn figure(v: f64) -> str {
     if v < 0.0 && whole > 0 { "-$whole" } else { "$whole" }
 }
 
+pub fn Gear.told_stats(g: Gear) -> str { std.text.join(["${told_name(s.name)} ${figure(s.value)}" for s in g.stats if s.value != 0.0], ", ") }
+
 pub fn Gear.told(g: Gear) -> str {
-    let stats = std.text.join(["${told_name(s.name)} ${figure(s.value)}" for s in g.stats if s.value != 0.0], ", ")
+    let stats = g.told_stats()
     "${g.name} (${g.tier} ${g.kind}, level ${g.level}${if g.class == "" { "" } else { ", ${g.class}" }}${if g.slots == 0 { "" } else { ", ${g.slots} powder slots" }}${if g.dps == 0.0 { "" } else { ", ${figure(g.dps)} base DPS, ${g.speed.lower().replace("_", " ")}" }}${if g.limits == "" { "" } else { ", ${g.limits}" }}): $stats${if g.majors.is_empty() { "" } else { ". Major IDs: ${std.text.join(g.majors, ", ")}" }}"
 }

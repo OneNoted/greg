@@ -3,9 +3,13 @@ namespace builds
 @derive(Copy)
 priv struct Try { picked: [u64; 9], score: f64, needs: [i64; 5], bonus: [i64; 5] }
 
-pub struct Wish { pub slots: Vec<u64>, pub stays: Vec<u64>, pub goal: Goal, pub rhythm: Rhythm, pub on: Vec<u64>, pub without: Vec<str>, pub has_mythics: bool }
+pub struct Wish { pub slots: Vec<u64>, pub stays: Vec<u64>, pub goal: Goal, pub rhythm: Rhythm, pub on: Vec<u64>, pub without: Vec<str>, pub has_mythics: bool, pub has_tomes: bool, pub has_aspects: bool, pub has_crafts: bool }
 
-priv struct Field { usable: Vec<Gear>, marks: Vec<Vec<(u64, f64)>>, bits: Vec<u64>, fits: Vec<Vec<u64>>, slots: Vec<u64>, fixed: Vec<Load>, weapon: Load, arms: Weapon, left: Vec<u64>, held: Vec<u64>, gifts: Vec<Vec<Vec<(u64, f64)>>>, room: i64, start: Try, base: Vec<f64>, crutch: Vec<(u64, f64)>, lean: [u64; 5], nodes: Vec<Node>, order: Vec<u64>, majors: Vec<str>, own_bits: u64, level: u64, goal: Goal, rhythm: Rhythm, names: Map<str, u64>, tiers: u64, bare: Gear, element: u64, sockets: u64, stays: Vec<u64> }
+priv struct Field { usable: Vec<Gear>, marks: Vec<Vec<(u64, f64)>>, bits: Vec<u64>, fits: Vec<Vec<u64>>, slots: Vec<u64>, fixed: Vec<Load>, weapon: Load, arms: Weapon, left: Vec<u64>, held: Vec<u64>, gifts: Vec<Vec<Vec<(u64, f64)>>>, room: i64, start: Try, base: Vec<f64>, crutch: Vec<(u64, f64)>, lean: [u64; 5], nodes: Vec<Node>, order: Vec<u64>, majors: Vec<str>, own_bits: u64, level: u64, goal: Goal, rhythm: Rhythm, names: Map<str, u64>, tiers: u64, bare: Gear, element: u64, sockets: u64, stays: Vec<u64>, plain: Vec<f64>, books: Vec<Book>, picks: [u64; 6], pledges: Vec<Gear>, gifted: Vec<Favour>, chosen: Vec<u64>, extras: Vec<u64>, on: Vec<u64> }
+
+priv struct Book { id: u64, is_armour: bool, marks: Vec<(u64, f64)> }
+
+priv struct Favour { id: u64, tier: u64, is_mythic: bool, nodes: Vec<u64> }
 
 priv struct Kits { known: Map<u64, u64>, all: Vec<Kit>, judged: u64 }
 
@@ -26,6 +30,10 @@ priv const MOST_POLISHED: u64 = 10
 priv const MOST_JUDGED: u64 = 110_000
 pub const POINT: f64 = 0.004
 priv const CAUTION: [f64; 2] = [0.01, 0.06]
+priv const PLEDGE: i64 = 4
+priv const TOME_SLOTS: [u64; 6] = [0, 1, 2, 3, 4, 5]
+priv const ASPECT_SLOTS: u64 = 5
+priv const FORGE_ROUNDS: u64 = 2
 
 priv fn loaded(t: Try, l: Load, is_held: bool) -> Try {
     let next = t
@@ -56,7 +64,7 @@ priv fn skills_in(t: Try) -> u64 {
     count
 }
 
-priv fn down(x: f64, y: f64) -> Ordering { if x > y { .Less } else if x < y { .Greater } else { .Equal } }
+pub fn down(x: f64, y: f64) -> Ordering { if x > y { .Less } else if x < y { .Greater } else { .Equal } }
 
 pub fn is_usable(g: Gear, level: u64, class: str, wish: Wish) -> bool {
     if !is_allowed(g, level, class) || is_unwanted(g.name, wish.without) { return false }
@@ -74,7 +82,7 @@ priv fn major_bits(g: Gear, majors: Vec<str>) -> u64 {
 priv fn gifts_of(s: SetOf, names: Map<str, u64>) -> Vec<Vec<(u64, f64)>> { [marks_of(b, names) for b in s.bonuses] }
 
 priv fn field_of(d: Data, w: Whole, wish: Wish, class: str) -> Field {
-    let out = Field { usable: [], marks: [], bits: [], fits: [], slots: wish.slots.clone(), fixed: [], weapon: Load { needs: [0; 5], gives: [0; 5], lifts: [false; 5] }, arms: Weapon { hits: [(0.0, 0.0); 6], speed: 3, guard: 1.0 }, left: [most_of(s) for s in d.stock.sets], held: [], gifts: [gifts_of(s, d.names) for s in d.stock.sets], room: points_available(w.build.level), start: Try { picked: [NOTHING; 9], score: 0.0, needs: [0; 5], bonus: [0; 5] }, base: Vec.filled(MARKS, 0.0), crutch: [], lean: [0, 1, 2, 3, 4], nodes: w.nodes.clone(), order: [], majors: [], own_bits: 0, level: w.build.level, goal: wish.goal.clone(), rhythm: wish.rhythm.clone(), names: d.names.clone(), tiers: d.sizes.powder_tiers, bare: d.stock.gear[0].clone(), element: NO_ELEMENT, sockets: 0, stays: wish.stays.clone() }
+    let out = Field { usable: [], marks: [], bits: [], fits: [], slots: wish.slots.clone(), fixed: [], weapon: Load { needs: [0; 5], gives: [0; 5], lifts: [false; 5] }, arms: Weapon { hits: [(0.0, 0.0); 6], speed: 3, guard: 1.0 }, left: [most_of(s) for s in d.stock.sets], held: [], gifts: [gifts_of(s, d.names) for s in d.stock.sets], room: points_available(w.build.level), start: Try { picked: [NOTHING; 9], score: 0.0, needs: [0; 5], bonus: [0; 5] }, base: Vec.filled(MARKS, 0.0), crutch: [], lean: [0, 1, 2, 3, 4], nodes: w.nodes.clone(), order: [], majors: [], own_bits: 0, level: w.build.level, goal: wish.goal.clone(), rhythm: wish.rhythm.clone(), names: d.names.clone(), tiers: d.sizes.powder_tiers, bare: d.stock.gear[0].clone(), element: NO_ELEMENT, sockets: 0, stays: wish.stays.clone(), plain: [], books: [], picks: [NOTHING; 6], pledges: [], gifted: [], chosen: [], extras: [n for n in w.extras if !w.nodes[n].is_major], on: wish.on.clone() }
     for g in d.stock.gear { if is_usable(g, w.build.level, class, wish) && wish.slots.any({ s => is_fit(g, s) }) { out.usable.push(g.clone()) } }
     out.order = ordered_nodes(w.nodes, wish.on, [n for n in w.extras if !w.nodes[n].is_major])
     let wanted: Vec<str> = []
@@ -103,7 +111,94 @@ priv fn field_of(d: Data, w: Whole, wish: Wish, class: str) -> Field {
         if t.0 == GUILD_TOME { out.fixed.push(t.1.load); out.start = loaded(out.start, t.1.load, false) }
     }
     out.goal.most_skills = std.num.max(out.goal.most_skills, skills_in(out.start))
+    out.plain = out.base.clone()
+    shelve(mut out, d, w, wish)
+    if wish.has_aspects && !w.build.aspects.any({ a => a is .Some(_) }) { favour(mut out, w, wish.on) }
     out
+}
+
+priv fn shelve(mut f: Field, d: Data, w: Whole, wish: Wish) {
+    if !wish.has_tomes { return }
+    let has_own = w.tomes.any({ t => t.0 != GUILD_TOME })
+    let highest: Map<str, u64> = Map.new()
+    for b in d.books.gear { if b.level <= f.level && b.tier != "Legendary" { highest.insert(b.kind.clone(), std.num.max(highest.get_cloned(b.kind) ?? 0, b.level)) } }
+    for b in d.books.gear {
+        if b.level > f.level { continue }
+        if b.kind == "guildTome" { if !w.tomes.any({ t => t.0 == GUILD_TOME }) && b.load.gives.any({ g => g >= PLEDGE }) { f.pledges.push(b.clone()) }; continue }
+        if has_own || !(b.kind is "weaponTome" | "armorTome") || b.tier == "Mythic" && !wish.goal.is_lavish || b.level != (highest.get_cloned(b.kind) ?? 0) { continue }
+        f.books.push(Book { id: b.id, is_armour: b.kind == "armorTome", marks: marks_of(b, d.names) })
+    }
+    if !f.pledges.is_empty() { f.room += PLEDGE }
+}
+
+priv fn favour(mut f: Field, w: Whole, on: Vec<u64>) {
+    let ids = [w.nodes[n].id for n in on]
+    for a in w.aspects {
+        if a.tiers.is_empty() { continue }
+        let nodes = [n.clone() for n in a.tiers[a.tiers.len() - 1].abilities if n.dependencies.all({ id => ids.contains(id) })]
+        if nodes.is_empty() { continue }
+        settle(mut nodes)
+        f.gifted.push(Favour { id: a.id, tier: a.tiers.len(), is_mythic: a.tier == "Mythic", nodes: [f.nodes.len() + n for n in 0..nodes.len()] })
+        f.nodes.append_move(move nodes)
+    }
+}
+
+priv fn reordered(mut f: Field, mut kits: Kits) {
+    let extras = f.extras.clone()
+    for c in f.chosen { for n in f.gifted[c].nodes { extras.push(n) } }
+    f.order = ordered_nodes(f.nodes, f.on, extras)
+    kits = Kits { known: Map.new(), all: [], judged: kits.judged }
+}
+
+priv fn dedicate(mut f: Field, mut kits: Kits, t: Try) {
+    f.chosen = []
+    reordered(mut f, mut kits)
+    let worth = judged(f, mut kits, t)
+    while f.chosen.len() < ASPECT_SLOTS {
+        let (best, at): (f64, u64) = (worth + 0.000_5, NOTHING)
+        let has_mythic = f.chosen.any({ c => f.gifted[c].is_mythic })
+        for n in 0..f.gifted.len() {
+            if f.chosen.contains(n) || has_mythic && f.gifted[n].is_mythic { continue }
+            f.chosen.push(n)
+            reordered(mut f, mut kits)
+            let own = judged(f, mut kits, t)
+            if own > best { best = own; at = n }
+            f.chosen.truncate(f.chosen.len() - 1)
+        }
+        if at == NOTHING { break }
+        f.chosen.push(at)
+        worth = best
+    }
+    reordered(mut f, mut kits)
+}
+
+priv fn reshelved(mut f: Field) {
+    let base = f.plain.clone()
+    for p in f.picks { if p != NOTHING { add_marks(mut base, f.books[p].marks, 1.0) } }
+    f.base = base
+}
+
+priv fn read_up(mut f: Field, mut kits: Kits, t: Try) {
+    if f.books.is_empty() { return }
+    for slot in TOME_SLOTS {
+        let (best, at): (f64, u64) = (-1.0e12, NOTHING)
+        for n in 0..f.books.len() {
+            if f.books[n].is_armour != (slot >= 2) { continue }
+            f.picks[slot] = n
+            reshelved(mut f)
+            let own = judged(f, mut kits, t)
+            if own > best { best = own; at = n }
+        }
+        f.picks[slot] = at
+        reshelved(mut f)
+    }
+}
+
+priv fn pledge_for(f: Field, need: Need) -> Option<u64> {
+    if f.pledges.is_empty() { return .None }
+    let skill: u64 = 0
+    for p in 1..5u64 { if need.assigned[p] > need.assigned[skill] { skill = p } }
+    f.pledges.find_index({ b => b.load.gives[skill] >= PLEDGE })
 }
 
 priv fn kit_for(f: Field, mut kits: Kits, bits: u64) -> u64 {
@@ -151,6 +246,11 @@ priv fn marked(f: Field, t: Try, points: [i64; 5]) -> (Vec<f64>, u64) {
 
 priv fn judged_at(f: Field, mut kits: Kits, t: Try, points: [i64; 5]) -> f64 {
     let (m, bits) = marked(f, t, points)
+    weighed(f, mut kits, t, m, bits)
+}
+
+priv fn weighed(f: Field, mut kits: Kits, t: Try, marks: Vec<f64>, bits: u64) -> f64 {
+    let m = marks.clone()
     let at = kit_for(f, mut kits, bits)
     add_marks(mut m, kits.all[at].marks, 1.0)
     kits.judged += 1
@@ -210,7 +310,9 @@ priv fn is_full(f: Field, t: Try, n: u64) -> bool {
 priv fn is_wearable(f: Field, t: Try) -> bool {
     let worn = f.fixed.clone()
     for slot in f.slots { if t.picked[slot] != NOTHING { worn.push(f.usable[t.picked[slot]].load) } }
-    can_be_worn(worn, f.weapon, f.room)
+    let at = pledge_for(f, floor_of(worn, f.weapon)) ?? return can_be_worn(worn, f.weapon, f.room)
+    worn.push(f.pledges[at].load)
+    can_be_worn(worn, f.weapon, f.room - PLEDGE)
 }
 
 priv fn beam(f: Field, pools: Vec<Vec<(u64, f64)>>, caution: f64, most_skills: u64) -> Vec<Try> {
@@ -277,12 +379,13 @@ priv fn retune(mut f: Field, mut kits: Kits, t: Try) {
     let order: Vec<u64> = [0, 1, 2, 3, 4]
     order.sort_by { x, y => down(gain[x], gain[y]) }
     for p in 0..5u64 { f.lean[p] = order[p] }
+    read_up(mut f, mut kits, t)
     let (best, element) = (judged(f, mut kits, t), f.element)
     for e in 0..5u64 { charge(mut f, e); let own = judged(f, mut kits, t); if own > best { best = own; element = e } }
     charge(mut f, element)
 }
 
-priv fn roll(mut dice: u64, sides: u64) -> u64 {
+pub fn roll(mut dice: u64, sides: u64) -> u64 {
     dice ^= dice << 13
     dice ^= dice >> 7
     dice ^= dice << 17
@@ -386,58 +489,163 @@ priv fn finished(mut f: Field, mut kits: Kits, from: Best) -> Best {
     Best { t: best.t, worth: best.worth, element: f.element, lean: f.lean }
 }
 
-pub fn solve(d: Data, w: Whole, wish: Wish, class: str) -> Build fails { Broken } {
+pub struct Solved { pub build: Build, pub worth: f64, pub before: f64 }
+
+priv fn slopes(f: Field, mut kits: Kits, t: Try, shop: Shop) -> Vec<f64> {
+    let (m, bits) = marked(f, t, spent_on(t, f.room, f.lean))
+    let steps: Vec<f64> = Vec.filled(MARKS, 0.0)
+    for i in shop.parts { for r in i.rolls { if f.names.get_cloned(r.name) is .Some(at) { steps[at] = steps[at].max(r.high.abs()) } } }
+    let now = weighed(f, mut kits, t, m, bits)
+    let out: Vec<f64> = Vec.filled(MARKS, 0.0)
+    for n in 0..MARKS {
+        if steps[n] == 0.0 { continue }
+        m[n] += steps[n]
+        let up = weighed(f, mut kits, t, m, bits)
+        m[n] -= steps[n]
+        out[n] = (up - now) / steps[n]
+    }
+    out
+}
+
+priv fn prices(f: Field, mut kits: Kits, t: Try, shop: Shop) -> Prices {
+    let (each, sum) = asked(t, [0; 5])
+    let slope = slopes(f, mut kits, t, shop)
+    let have: [f64; 5] = [0.0; 5]
+    for p in 0..5u64 { have[p] = std.num.max(each[p] + t.bonus[p], 0).to_f64() }
+    let cheap = slope[STR + f.lean[0]].max(0.0)
+    Prices { slopes: slope, have, spare: std.num.max(f.room - sum, 0).to_f64(), cheap, dear: cheap.max(POINT) * 3.0 }
+}
+
+priv fn supply(mut f: Field, new: Vec<Gear>) {
+    for g in new {
+        let marks = marks_of(g, f.names)
+        if g.slots > 0 { marks.push((HP, powder_health(best_tier(g.level, f.tiers)) * g.slots.to_f64())) }
+        f.usable.push(g.clone())
+        f.marks.push(marks)
+        f.bits.push(0)
+        for at in 0..f.slots.len() { if is_fit(g, f.slots[at]) { f.fits[at].push(f.usable.len() - 1) } }
+    }
+}
+
+priv fn begin_with(mut f: Field, mut kits: Kits, w: Whole) -> Option<Best> {
+    let picked: [u64; 9] = [NOTHING; 9]
+    for slot in f.slots {
+        let id = if w.build.pieces[slot] is .Item(own) { own } else { return .None }
+        picked[slot] = f.usable.find_index({ g => g.id == id && is_fit(g, slot) }) ?? return .None
+    }
+    let t = rebuilt(f, picked)
+    retune(mut f, mut kits, t)
+    .Some(Best { t, worth: judged(f, mut kits, t), element: f.element, lean: f.lean })
+}
+
+pub fn solve(d: Data, w: Whole, wish: Wish, class: str, from: Option<Whole>) -> Solved fails { Broken } {
     let f = field_of(d, w, wish, class)
     let kits = Kits { known: Map.new(), all: [], judged: 0 }
     for g in w.worn { if g.slot == WEAPON { f.bare = g.gear.clone(); if w.build.powders[WEAPON].is_empty() { f.sockets = g.gear.slots } } }
     let starts: Vec<Best> = []
-    let elements: u64 = if f.slots.len() > 4 { 5 } else { 1 }
-    for e in 0..elements { if begun(mut f, mut kits, e) is .Some(own) { starts.push(own) } }
-    if starts.is_empty() && is_wearable(f, f.start) { starts.push(Best { t: f.start, worth: judged(f, mut kits, f.start), element: f.element, lean: f.lean }) }
+    if from is .Some(old) { if begin_with(mut f, mut kits, old) is .Some(own) { starts.push(own) } }
+    if starts.is_empty() {
+        let elements: u64 = if f.slots.len() > 4 { 5 } else { 1 }
+        for e in 0..elements { if begun(mut f, mut kits, e) is .Some(own) { starts.push(own) } }
+        if starts.is_empty() && is_wearable(f, f.start) { starts.push(Best { t: f.start, worth: judged(f, mut kits, f.start), element: f.element, lean: f.lean }) }
+    }
     if starts.is_empty() { fail Broken { why: "No combination for those slots can be worn with ${f.room} skill points. Free more slots, or ask for something else" } }
     starts.sort_by { x, y => down(x.worth, y.worth) }
     let best = starts[0]
-    for n in 0..std.num.min(starts.len(), FINALISTS) { let own = finished(mut f, mut kits, starts[n]); if own.worth > best.worth { best = own } }
+    if from is .None { for n in 0..std.num.min(starts.len(), FINALISTS) { let own = finished(mut f, mut kits, starts[n]); if own.worth > best.worth { best = own } } }
+    attuned(mut f, mut kits, best)
+    if !f.gifted.is_empty() {
+        dedicate(mut f, mut kits, best.t)
+        best = refinished(mut f, mut kits, best)
+        attuned(mut f, mut kits, best)
+    }
+    let before = judged(f, mut kits, best.t)
+    if wish.has_crafts {
+        let kinds: Vec<str> = []
+        for slot in f.slots { if !kinds.contains(SLOTS[slot]) { kinds.push("${SLOTS[slot]}") } }
+        for _ in 0..FORGE_ROUNDS {
+            supply(mut f, forged(d.shop, kinds, f.level, prices(f, mut kits, best.t, d.shop), f.names))
+            let was = best.worth
+            best = refinished(mut f, mut kits, best)
+            attuned(mut f, mut kits, best)
+            if best.worth <= was + 0.002 { break }
+        }
+    }
+    Solved { build: written_up(mut f, mut kits, d, w, best), worth: judged(f, mut kits, best.t), before }
+}
+
+priv fn refinished(mut f: Field, mut kits: Kits, best: Best) -> Best {
+    let worth = judged(f, mut kits, best.t)
+    finished(mut f, mut kits, Best { t: best.t, worth, element: best.element, lean: best.lean })
+}
+
+priv fn attuned(mut f: Field, mut kits: Kits, best: Best) {
     charge(mut f, best.element)
     f.lean = best.lean
-    let on = suited(mut f, mut kits, best, w, wish.on)
+    read_up(mut f, mut kits, best.t)
+}
+
+priv fn written_up(mut f: Field, mut kits: Kits, d: Data, w: Whole, best: Best) -> Build {
+    suited(mut f, mut kits, best, w)
     let out = w.build.clone()
-    out.tree = tree_bits(w.nodes, on)
-    for slot in f.slots { if best.t.picked[slot] != NOTHING { out.pieces[slot] = .Item(f.usable[best.t.picked[slot]].id); out.powders[slot] = [] } }
+    out.tree = tree_bits(w.nodes, f.on)
+    let gear: Vec<(u64, Gear)> = []
+    for slot in f.slots {
+        let n = best.t.picked[slot]
+        if n == NOTHING { continue }
+        gear.push((slot, f.usable[n].clone()))
+        out.powders[slot] = []
+        out.pieces[slot] = if f.usable[n].craft is .Some(c) { .Crafted(craft_bits(c, false, CRAFTED_BITS)) } else { .Item(f.usable[n].id) }
+    }
     if f.sockets > 0 && f.element != NO_ELEMENT { out.powders[WEAPON] = same_powders(f.element, f.sockets, f.bare.level, f.tiers) }
+    for slot in TOME_SLOTS { if f.picks[slot] != NOTHING { out.tomes[slot] = .Some(f.books[f.picks[slot]].id) } }
+    for n in 0..f.chosen.len() { out.aspects[n] = .Some((f.gifted[f.chosen[n]].id, f.gifted[f.chosen[n]].tier)) }
+    let worn = f.fixed.clone()
+    for own in gear { worn.push(own.1.load) }
+    if pledge_for(f, floor_of(worn, f.weapon)) is .Some(at) {
+        let own: view Gear = f.pledges[at]
+        out.tomes[GUILD_TOME] = .Some(own.id)
+        f.fixed.push(own.load)
+        f.room -= PLEDGE
+        add_marks(mut f.base, marks_of(own, f.names), 1.0)
+    }
     let ends = marked(f, best.t, settled_points(f, mut kits, best.t)).0
     for p in 0..5u64 { out.points[p] = .Some(ends[STR + p].to_i64()) }
-    shield(mut out, d, ends)
+    shield(mut out, d, ends, gear)
     out
 }
 
-priv fn suited(mut f: Field, mut kits: Kits, best: Best, w: Whole, before: Vec<u64>) -> Vec<u64> {
-    let (on, room, extras) = (before.clone(), tree_room(f.level), [n for n in w.extras if !w.nodes[n].is_major])
+priv fn suited(mut f: Field, mut kits: Kits, best: Best, w: Whole) {
+    let room = tree_room(f.level)
     let masteries = [n for n in 0..w.nodes.len() if w.nodes[n].display_name.ends_with(" Mastery")]
-    let worth = judged(f, mut kits, best.t)
+    let (on, worth) = (f.on.clone(), judged(f, mut kits, best.t))
     for old in masteries { for new in masteries {
         if !on.contains(old) || on.contains(new) { continue }
         let other = [if n == old { new } else { n } for n in on]
         if !is_sound(w.nodes, other, room) { continue }
-        f.order = ordered_nodes(w.nodes, other, extras)
-        kits = Kits { known: Map.new(), all: [], judged: 0 }
+        f.on = other.clone()
+        reordered(mut f, mut kits)
         let own = judged(f, mut kits, best.t)
         if own > worth + 0.01 { worth = own; on = other }
     } }
-    f.order = ordered_nodes(w.nodes, on, extras)
-    kits = Kits { known: Map.new(), all: [], judged: 0 }
-    on
+    f.on = on
+    reordered(mut f, mut kits)
 }
 
-priv fn shield(mut b: Build, d: Data, marks: Vec<f64>) {
+priv fn shield(mut b: Build, d: Data, marks: Vec<f64>, gear: Vec<(u64, Gear)>) {
     let guard: [f64; 5] = [0.0; 5]
     for e in 0..5u64 { guard[e] = marks[E_DEF + e] }
     for slot in 0..4u64 {
-        let id = if b.pieces[slot] is .Item(own) && b.powders[slot].is_empty() { own } else { continue }
-        let .Some(g) = d.stock.find(id) else { continue }
+        if !b.powders[slot].is_empty() { continue }
+        let own = gear.find_index({ g => g.0 == slot })
+        let (count, level): (u64, u64) = if own is .Some(at) { (gear[at].1.slots, gear[at].1.level) } else {
+            let id = if b.pieces[slot] is .Item(kept) { kept } else { continue }
+            let .Some(g) = d.stock.find(id) else { continue }
+            (g.slots, g.level)
+        }
         let worst: u64 = 0
         for e in 1..5u64 { if guard[e] < guard[worst] { worst = e } }
-        b.powders[slot] = same_powders(worst, g.slots, g.level, d.sizes.powder_tiers)
+        b.powders[slot] = same_powders(worst, count, level, d.sizes.powder_tiers)
         for m in armour_marks(b.powders[slot], d.sizes.powder_tiers) { if m.0 >= E_DEF && m.0 < E_DEF + 5 { guard[m.0 - E_DEF] += m.1 } }
     }
 }

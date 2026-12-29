@@ -28,7 +28,10 @@ const PREVIEW = 1_200
 const UPS = 3
 const MEMBER = /^guilds\/(\d+)\/members\/(\d+)$/
 
+const OPENS = /^(CHANNEL_UPDATE|GUILD_ROLE_UPDATE|GUILD_MEMBER_UPDATE)$/
+
 const isFor = ({ author, content, referenced_message }, me) => !author.bot && (content.includes(me) || referenced_message?.author?.id === me)
+const sentAfter = at => BigInt(at - EPOCH) << 22n
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 export class Greg extends DurableObject {
@@ -108,13 +111,30 @@ export class Greg extends DurableObject {
     if (isNew) this.ctx.storage.kv.put('places', [...this.#places])
   }
 
-  async #catchUp(me) {
-    const since = BigInt(Date.now() - MISSED - EPOCH) << 22n
-    await Promise.all([...this.#places].map(async ([channel, server]) => {
+  async #addressed(message, server, me) {
+    if (message.author.bot || message.content.includes(me) || !message.content.includes('<@&')) return message
+    const { status, body } = await this.#send({ to: 'discord', method: 'GET', path: `guilds/${server}?with_counts=true`, body: '', why: '', files: [], kept: true })
+    const { roles = [] } = status === 200 ? JSON.parse(body) : {}
+    const own = roles.find(({ tags }) => tags?.bot_id === me)
+    return own ? { ...message, content: message.content.replaceAll(`<@&${own.id}>`, `<@${me}>`) } : message
+  }
+
+  async #letIn(server, me) {
+    if (!this.#isWelcome(server)) return
+    const since = sentAfter(Date.now() - MISSED)
+    const { status, body } = await this.#discord('GET', `guilds/${server}/channels`, '', '', [])
+    if (status !== 200) return
+    await this.#catchUp(me, JSON.parse(body).filter(({ last_message_id }) => last_message_id && BigInt(last_message_id) > since).map(({ id }) => [id, server]))
+  }
+
+  async #catchUp(me, places) {
+    const since = sentAfter(Date.now() - MISSED)
+    await Promise.all(places.map(async ([channel, server]) => {
       const missed = await this.#discord('GET', `channels/${channel}/messages?after=${since}&limit=50`, '', '', [])
       if (missed.status !== 200) return
-      for (const message of JSON.parse(missed.body).reverse()) {
-        if (!isFor(message, me)) continue
+      for (const found of JSON.parse(missed.body).reverse()) {
+        const message = await this.#addressed(found, server, me)
+        if (!isFor(message, me) || this.#isTaken(message.id)) continue
         const member = await this.#discord('GET', `guilds/${server}/members/${message.author.id}`, '', '', [])
         if (member.status === 200) await this.#message({ ...message, guild_id: server, member: JSON.parse(member.body) }, me).catch(() => {})
       }
@@ -134,24 +154,37 @@ export class Greg extends DurableObject {
   #report(what, error) { console.error('Could not', what, String(error?.message ?? error).slice(0, 300)) }
 
   async hear({ type, data, me }) {
+    if (type === 'MESSAGE_CREATE') return this.#hearMessage(data, me)
+    const server = type.startsWith('GUILD_') ? data.guild_id ?? data.id : data.guild_id
+    const isHarmless = this.#isHarmless(type, data, server)
     if (CHANGES.test(type)) {
-      const id = type.startsWith('GUILD_') ? data.guild_id ?? data.id : data.guild_id
-      if (!this.#isHarmless(type, data, id)) this.ctx.storage.sql.exec('DELETE FROM work WHERE message IN (SELECT message FROM asks WHERE server = ?)', id)
-      for (const key of this.#seen.keys()) if (key.startsWith(`guilds/${id}`) || key.startsWith('channels/')) this.#seen.delete(key)
-    }
-    if (type === 'MESSAGE_CREATE' && !this.#mayAnswer(data)) return false
-    if (type === 'MESSAGE_CREATE' && data.guild_id && data.member) {
-      this.#pass(data.guild_id, data.channel_id)
-      this.#learn(data.guild_id, data.author.id, data.member.nick ?? '')
-      for (const { id, member } of data.mentions ?? []) if (member) this.#learn(data.guild_id, id, member.nick ?? '')
+      if (!isHarmless) this.ctx.storage.sql.exec('DELETE FROM work WHERE message IN (SELECT message FROM asks WHERE server = ?)', server)
+      for (const key of this.#seen.keys()) if (key.startsWith(`guilds/${server}`) || key.startsWith('channels/')) this.#seen.delete(key)
     }
     if (type === 'READY') this.#seen.clear()
-    if (type === 'MESSAGE_CREATE') {
-      await this.#message(data, me)
-      return this.ctx.storage.sql.exec('SELECT 1 FROM asks WHERE message = ?', data.id).raw().next().done === false
-    }
-    await (type === 'INTERACTION_CREATE' ? this.#interaction(data) : type === 'READY' ? Promise.all([this.blood.call('greg_ready'), this.#catchUp(me)]) : undefined)?.catch(error => this.#report(type, error))
+    if (type === 'GUILD_MEMBER_UPDATE') this.#seen.delete(`guilds/${server}/members/${me}`)
+    const work = type === 'INTERACTION_CREATE' ? this.#interaction(data)
+      : type === 'READY' ? Promise.all([this.blood.call('greg_ready'), this.#catchUp(me, [...this.#places])])
+        : OPENS.test(type) && !isHarmless ? this.#letIn(server, me) : undefined
+    await work?.catch(error => this.#report(type, error))
   }
+
+  async #hearMessage(data, me) {
+    if (!this.#mayAnswer(data)) return false
+    const message = await this.#addressed(data, data.guild_id, me)
+    if (!isFor(message, me)) return false
+    if (message.member) {
+      this.#pass(message.guild_id, message.channel_id)
+      this.#learn(message.guild_id, message.author.id, message.member.nick ?? '')
+      for (const { id, member } of message.mentions ?? []) if (member) this.#learn(message.guild_id, id, member.nick ?? '')
+    }
+    await this.#message(message, me)
+    return this.#isTaken(message.id)
+  }
+
+  #isTaken(message) { return !this.ctx.storage.sql.exec('SELECT 1 FROM asks WHERE message = ?', message).raw().next().done }
+
+  #isWelcome(server) { return !this.ctx.storage.sql.exec('SELECT 1 FROM servers WHERE id = ?', server).raw().next().done }
 
   #mayAnswer({ guild_id, author }) {
     const [[isAllowed, isBlocked]] = this.ctx.storage.sql.exec('SELECT EXISTS (SELECT 1 FROM servers WHERE id = ?), EXISTS (SELECT 1 FROM blocked WHERE id = ? AND until > ?)', guild_id ?? '', author.id, Date.now()).raw()

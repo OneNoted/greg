@@ -29,6 +29,7 @@ pub struct Effect {
     pub slider: bool = false
     pub slider_name: str = ""
     pub slider_default: f64 = 0.0
+    pub slider_max: std.json.Value = .Null
     pub inputs: Vec<Aim> = []
     pub output: std.json.Value = .Null
     pub max: std.json.Value = .Null
@@ -149,11 +150,11 @@ priv fn scaled(e: Effect, w: Works) -> f64 {
 
 priv fn follows(e: Effect) -> bool { e.inputs.any({ i => i.kind == "stat" }) }
 
-priv fn spread(mut w: Works, nodes: Vec<Node>, kind: str, names: Map<str, u64>) {
+priv fn spread(mut w: Works, nodes: Vec<Node>, kind: str, names: Map<str, u64>, is_charged: bool) {
     for b in 0..w.bundles.len() { for n in 0..w.bundles[b].effects.len() {
         let at = w.bundles[b].effects[n]
         let e: view Effect = nodes[at.0].effects[at.1]
-        if e.kind == "raw_stat" && !e.toggle.is_str() && (e.toggle.as_bool() ?? false) == false {
+        if e.kind == "raw_stat" && (is_charged || !e.toggle.is_str() && (e.toggle.as_bool() ?? false) == false) {
             for aim in e.bonuses { if aim.kind == kind { let v = amount(aim.value, w); if kind == "prop" { put_prop(mut w, aim, v) } else { put_stat(mut w, aim.name, v) } } }
         }
         if e.kind != "stat_scaling" { continue }
@@ -288,13 +289,23 @@ priv fn unfold(d: Draft, name: str, depth: u64, times: f64, w: Works, damage: Ve
     out.blows.push(own)
 }
 
-pub fn kit_of(nodes: Vec<Node>, order: Vec<u64>, names: Map<str, u64>) -> Kit {
+pub fn buffs_in(nodes: Vec<Node>, order: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in order { for e in nodes[n].effects {
+        let name: str = if e.kind == "raw_stat" && e.toggle.as_str() is .Some(own) { own.replace("Activate ", "") } else if e.slider && !e.slider_max.is_null() { "full ${e.slider_name}" } else { continue }
+        if name.starts_with("Mask of") { name = "one mask" }
+        if !out.contains(name) { out.push(name) }
+    } }
+    out
+}
+
+pub fn kit_of(nodes: Vec<Node>, order: Vec<u64>, names: Map<str, u64>, is_charged: bool = false) -> Kit {
     let w = Works { bundles: bundled(nodes, order), sliders: Map.new(), stats: Map.new(), follows: [] }
     let all: Vec<(u64, u64)> = []
     for b in w.bundles { for e in b.effects { all.push(e) } }
-    for at in all { let e: view Effect = nodes[at.0].effects[at.1]; if e.slider && e.behavior != "overwrite" { w.sliders.insert(e.slider_name.clone(), (w.sliders.get_cloned(e.slider_name) ?? 0.0) + e.slider_default) } }
-    spread(mut w, nodes, "prop", names)
-    spread(mut w, nodes, "stat", names)
+    for at in all { let e: view Effect = nodes[at.0].effects[at.1]; if e.slider && e.behavior != "overwrite" { w.sliders.insert(e.slider_name.clone(), (w.sliders.get_cloned(e.slider_name) ?? 0.0) + (if is_charged { amount(e.slider_max, w) } else { e.slider_default })) } }
+    spread(mut w, nodes, "prop", names, is_charged)
+    spread(mut w, nodes, "stat", names, is_charged)
     let drafts = [drafted(r, nodes, w) for r in recipes(nodes, all)]
     let (damage, healing) = (factors(w.stats, "damMult."), factors(w.stats, "healMult."))
     let out = Kit { spells: [], marks: [], follows: w.follows.clone(), guard: 1.0, blood: w.stats.get_cloned("bloodPactCost") ?? 0.0, mana: product(factors(w.stats, "manaMult."), "") }

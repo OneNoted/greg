@@ -69,7 +69,7 @@ pub fn points_of(w: Whole, sets: Vec<SetOf>) -> Points {
     let sum: [i64; 5] = [0; 5]
     for g in w.worn {
         if g.slot == WEAPON { weapon = .Some(g.gear.load) }
-        for p in 0..5u64 { sum[p] += g.gear.load.gives[p] }
+        for p in 0..5u64 { sum[p] += g.gear.load.gives[p] + g.gear.late[p] }
     }
     for t in w.tomes { if t.0 == GUILD_TOME { loads.push(t.1.load); for p in 0..5u64 { sum[p] += t.1.load.gives[p] } } }
     for n in 0..sets.len() {
@@ -89,21 +89,18 @@ pub fn points_of(w: Whole, sets: Vec<SetOf>) -> Points {
 
 pub fn Points.spent(p: Points) -> i64 { p.assigned[0] + p.assigned[1] + p.assigned[2] + p.assigned[3] + p.assigned[4] }
 
-priv fn saving_tome(w: Whole, books: Vec<Gear>) -> str {
-    if w.tomes.any({ t => t.0 == GUILD_TOME }) || w.build.points.any({ p => p is .Some(_) }) { return "" }
-    let loads = [g.gear.load for g in w.worn if g.slot != WEAPON]
-    let weapon: Option<Load> = .None
-    for g in w.worn { if g.slot == WEAPON { weapon = .Some(g.gear.load) } }
+pub fn saving_tome(w: Whole, sets: Vec<SetOf>, books: Vec<Gear>) -> Option<str> {
+    if w.has_custom || w.tomes.any({ t => t.0 == GUILD_TOME }) || short_of(w, sets).is_empty() { return .None }
     for b in books {
         if b.kind != "guildTome" || b.level > w.build.level { continue }
-        loads.push(b.load)
-        if least_points(loads, weapon, [0; 5]).fits(points_available(w.build.level)) { return ". It would work with the guild tome ${b.name}" }
-        loads.truncate(loads.len() - 1)
+        let other = w.clone()
+        other.tomes.push((GUILD_TOME, b.clone()))
+        if short_of(other, sets).is_empty() { return .Some("It needs ${points_of(w, sets).spent()} skill points instead of ${points_available(w.build.level)}, which works with the guild tome ${b.name}") }
     }
-    ""
+    .None
 }
 
-priv fn point_problems(w: Whole, sets: Vec<SetOf>, books: Vec<Gear>) -> Vec<str> {
+priv fn short_of(w: Whole, sets: Vec<SetOf>) -> Vec<str> {
     let out: Vec<str> = []
     let points = points_of(w, sets)
     let (room, spent) = (points_available(w.build.level), points.spent())
@@ -113,7 +110,6 @@ priv fn point_problems(w: Whole, sets: Vec<SetOf>, books: Vec<Gear>) -> Vec<str>
         if points.assigned[p] < 0 { out.push("${SKILLS[p]} is set to ${points.ends[p]}, less than the gear alone gives") }
         if points.lacks.assigned[p] > 0 { out.push("${points.lacks.assigned[p]} more points in ${SKILLS[p]} are needed to wear everything than the link sets") }
     }
-    if !out.is_empty() { out[out.len() - 1].push(saving_tome(w, books)) }
     out
 }
 
@@ -187,12 +183,13 @@ pub fn rule_problems(w: Whole, sets: Vec<SetOf>, sizes: Sizes) -> Vec<str> {
 
 pub fn problems(w: Whole, sets: Vec<SetOf>, books: Vec<Gear>, sizes: Sizes) -> Vec<str> {
     let out = rule_problems(w, sets, sizes)
-    if !w.has_custom { out.append_move(point_problems(w, sets, books)) }
+    if !w.has_custom && saving_tome(w, sets, books) is .None { out.append_move(short_of(w, sets)) }
     out
 }
 
-pub fn verdict(problems: Vec<str>, unsure: Vec<str>) -> str {
+pub fn verdict(problems: Vec<str>, unsure: Vec<str>, tome: Option<str>) -> str {
     if !problems.is_empty() { return "NOT LEGAL, it can't be worn like this:\n${std.text.join(["- $p" for p in problems], "\n")}" }
     if !unsure.is_empty() { return "NOT CERTAIN that it is legal, because this can't be checked: ${joined(unsure)}. The rest breaks no rule." }
+    if tome is .Some(why) { return "LEGAL with a guild tome, which most players have at this level. $why. The rest breaks no rule either." }
     "LEGAL: it can be worn. Level, class, sets, skill points, powders, tomes, aspects and abilities break no rule of WynnBuilder."
 }

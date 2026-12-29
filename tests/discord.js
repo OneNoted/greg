@@ -40,6 +40,7 @@ const lobby = [{ id: LOBBY, type: 0, name: 'lobby', parent_id: null, nsfw: false
 
 let last = 500000000000000000n
 export const id = () => String(++last)
+export const idNow = () => String(BigInt(Date.now() - 1_420_070_400_000) << 22n)
 
 const events = list => new Response(list.map(([type, data]) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
 const spoken = said => {
@@ -216,8 +217,7 @@ export class Town {
     return said
   }
 
-  miss(who, content, channel = GENERAL) {
-    const at = id()
+  miss(who, content, channel = GENERAL, at = id()) {
     this.messages[channel].unshift({ id: at, channel_id: channel, author: user(who), content, timestamp: new Date().toISOString(), attachments: [], embeds: [], referenced_message: null, mentions: [] })
     return at
   }
@@ -239,6 +239,8 @@ export class Town {
     this.#send('GUILD_ROLE_UPDATE', { guild_id: SERVER })
     await fetch(new URL('/sweep', this.home))
   }
+
+  promote() { this.#send('GUILD_MEMBER_UPDATE', { guild_id: SERVER, user: user(ME), roles: [] }) }
 
   look(at, more, channel = GENERAL) { Object.assign(this.messages[channel].find(({ id }) => id === at), more) }
 
@@ -345,7 +347,7 @@ export class Town {
       const more = first === SERVER && this.more || { roles: [], channels: [], counts: {}, members: [] }
       if (part === 'roles' && second === 'member-counts') return Response.json(first === OTHER ? {} : { [MODERATOR]: 2, [SPECTATOR]: 60, ...more.counts })
       if (!part) return Response.json(first === OTHER ? other : { ...server, roles: [...server.roles, ...more.roles] })
-      if (part === 'channels') return Response.json(first === OTHER ? lobby : [...channels, ...more.channels])
+      if (part === 'channels') return Response.json((first === OTHER ? lobby : [...channels, ...more.channels]).map(channel => ({ ...channel, last_message_id: this.messages[channel.id]?.[0]?.id ?? null })))
       if (part === 'members' && second === 'search' && more.members.length) return Response.json(more.members.filter(({ user }) => user.username.startsWith(query.get('query').toLowerCase())))
       const extra = more.members.find(({ user }) => user.id === second)
       if (part === 'members' && extra) return Response.json(extra)
@@ -397,9 +399,11 @@ export class Town {
     const gear = (id, name, type, more) => ({ id, name, displayName: name, type, tier: 'Rare', lvl: 100, category: 'armor', slots: type === 'ring' ? 0 : 3, ...more })
     const files = {
       'js/load_item.js': "const wynn_version_names = [\n '1.0',\n '2.0'\n];",
-      'data/2.0/items.json': JSON.stringify({ items: [gear(0, 'Nought', 'helmet', { hp: 1000, mr: 10, intReq: 40, int: 5 }), gear(1, 'Tin Cap', 'helmet', { hp: 3000, mr: -10 }), gear(2, 'Loop', 'ring', { mr: 4, intReq: 50, sets: ['Twins'] }), gear(3, 'Twig', 'wand', { classReq: 'mage', averageDps: 500, atkSpd: 'FAST', agiReq: 60, spPct1: -10 }), gear(4, 'Coral', 'ring', { mr: 6 }), gear(5, 'Moon', 'ring', { mr: 5 })], version: 1, sets: { Twins: { items: ['Loop'], bonuses: [{}, { mr: 20 }] }, 'Water Hive': { items: ['Coral', 'Moon'], bonuses: [{}, { illegal: true }, { illegal: true }], hidden: true } } }),
+      'data/2.0/items.json': JSON.stringify({ items: [gear(0, 'Nought', 'helmet', { hp: 1000, mr: 10, intReq: 40, int: 5 }), gear(1, 'Tin Cap', 'helmet', { hp: 3000, mr: -10 }), gear(2, 'Loop', 'ring', { mr: 4, intReq: 50, sets: ['Twins'] }), gear(3, 'Twig', 'wand', { classReq: 'mage', averageDps: 500, atkSpd: 'FAST', agiReq: 60, spPct1: -10 }), gear(4, 'Coral', 'ring', { mr: 6 }), gear(5, 'Moon', 'ring', { mr: 5 }), gear(6, 'Adder', 'dagger', { tier: 'Mythic', classReq: 'assassin', averageDps: 500, atkSpd: 'NORMAL', poison: 3000 }), gear(7, 'Butter Knife', 'dagger', { classReq: 'assassin', averageDps: 100, atkSpd: 'NORMAL' })], version: 1, sets: { Twins: { items: ['Loop'], bonuses: [{}, { mr: 20 }] }, 'Water Hive': { items: ['Coral', 'Moon'], bonuses: [{}, { illegal: true }, { illegal: true }], hidden: true } } }),
       'data/2.0/tomes.json': '{"tomes":[]}', 'data/2.0/aspects.json': '{"Mage":[]}', 'data/2.0/atree.json': JSON.stringify({ Mage: [{ id: 0, display_name: 'Meteor', parents: [], cost: 1, display: { row: 0 }, effects: [{ type: 'replace_spell', name: 'Meteor', cost: 50, base_spell: 3, display: 'Total Damage', parts: [{ name: 'Total Damage', multipliers: [330, 70, 0, 0, 0, 0] }] }] }, { id: 1, display_name: 'Cheaper Meteor I', parents: [0], cost: 1, display: { row: 1 }, effects: [{ type: 'add_spell_prop', base_spell: 3, cost: -10 }] }] }),
       'data/2.0/majid.json': '{}',
+      'data/2.0/ingreds.json': JSON.stringify([{ id: 1, displayName: 'Iron Heart', lvl: 100, skills: ['ARMOURING', 'TAILORING', 'JEWELING'], ids: { hpBonus: { minimum: 900, maximum: 1000 } }, itemIDs: { dura: -100, strReq: 5 }, posMods: {} }, { id: 2, displayName: 'Echo Shard', lvl: 100, skills: ['ARMOURING'], ids: {}, itemIDs: { dura: -100 }, posMods: { left: 50, right: 50 } }]),
+      'data/2.0/recipes.json': JSON.stringify({ recipes: ['HELMET', 'RING'].map((type, at) => ({ id: at + 1, type, skill: at ? 'JEWELING' : 'ARMOURING', durability: { minimum: 571, maximum: 575 }, materials: [{ amount: 7 }, { amount: 14 }], healthOrDamage: { minimum: 2955, maximum: 3004 }, lvl: { minimum: 117, maximum: 119 } })) }),
       'data/2.0/encoding_consts.json': '{"ITEM_ID_BITLEN":13,"MAX_LEVEL":121}'
     }
     const file = files[pathname.slice(1)]
@@ -447,7 +451,7 @@ export class Town {
     if (pathname === '/v3/player/Stranger') return Response.json({ username: 'Stranger', uuid: '55555555-5555-5555-5555-555555555555' })
     if (pathname.startsWith('/v3/guild/uuid/')) return Response.json(pathname.includes('3333') ? { name: 'ESI', prefix: 'ESI' } : { name: 'Sequoia', prefix: 'SEQ' })
     const [, player] = Object.entries(this.links).find(([, link]) => link.some(name => pathname === `/v3/player/${name}`)) ?? []
-    if (player) return Response.json({ username: player[0], uuid: player[1], server: 'EU3', online: true, lastJoin: new Date().toISOString(), firstJoin: '2022-07-16T18:48:19.913000Z', playtime: 100, guild: { name: 'Sequoia', rank: 'CAPTAIN' }, guildHistory: ['33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444'], globalData: { totalLevel: 500, wars: 41, raids: { total: 900, list: { 'The Nameless Anomaly': 800 } }, guildRaids: { total: 700, list: {} } } })
+    if (player) return Response.json({ username: player[0], uuid: player[1], server: 'EU3', online: true, lastJoin: new Date().toISOString(), firstJoin: '2022-07-16T18:48:19.913000Z', playtime: 100, guild: { name: 'Sequoia', rank: 'CAPTAIN' }, guildHistory: ['33333333-3333-3333-3333-333333333333', '44444444-4444-4444-4444-444444444444'], characters: player[0] === 'Evelyn' ? { a: { type: 'MAGE', nickname: 'Storm', level: 121, totalLevel: 900, wars: 30, playtime: 50 }, b: { type: 'MAGE', nickname: null, level: 40, totalLevel: 41, wars: 0, playtime: 2 }, c: { type: 'SHAMAN', nickname: '', level: 98, totalLevel: 120, wars: 11, playtime: 9 } } : null, ranking: player[0] === 'Evelyn' ? { warsCompletion: 300, namelessCompletion: 100, combatSoloLevel: 7 } : { warsCompletion: 50, namelessCompletion: 200 }, globalData: { totalLevel: 500, wars: 41, raids: { total: 900, list: { 'The Nameless Anomaly': 800 } }, guildRaids: { total: 700, list: {} } } })
     if (pathname === '/v3/guild/seasons') return Response.json({ 3: { startDate: '2026-12-01T00:00:00Z', endDate: new Date(Date.now() + 90_000_000).toISOString(), territoryHoldingSrPerHour: 120, srPerWar: 40 } })
     if (pathname === '/v3/leaderboards/types') return Response.json(['guildLevel', ...[0, 1, 2, 3].map(n => 'guildSeason' + n)])
     const [, season] = /guildSeason(\d)$/.exec(pathname) ?? []

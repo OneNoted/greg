@@ -158,7 +158,7 @@ priv fn past_guilds(body: str) -> str needs { Store, World } fails { Broken } {
 }
 
 pub fn player(j: Job, wanted: str, now: u64) -> Numbers needs { Store, World } fails { Broken, Trouble } {
-    let calls: Vec<Call> = [Call { to: "wynncraft", path: "player/${escaped(wanted)}" }]
+    let calls: Vec<Call> = [Call { to: "wynncraft", path: "player/${escaped(wanted)}?fullResult" }]
     if is_uuid(wanted) { calls.push(last_week(wanted, now)) }
     let replies = World.send(calls)
     let reply = replies[0]
@@ -177,10 +177,15 @@ pub fn player(j: Job, wanted: str, now: u64) -> Numbers needs { Store, World } f
     let left = text_at(p, ["lastJoin"])
     let seen = if server != "" { "playing right now on $server" } else if left == "" { "hides when they play" } else { "not playing now, last on ${figure(days_since(left, now))} days ago" }
     let is_asker = players_of([j.asked.user.clone()], j.asked.server)?.any({ k => k.u == text_at(p, ["uuid"]) })
-    let head = "Minecraft name $who${if is_asker { " (this is the asker, nobody else)" } else { "" }}, $seen, ${if guild == "" { "no guild" } else { "${text_at(p, ["guild", "rank"]).lower()} of $guild" }}$week\nAll time: ${figure(number_at(p, ["playtime"]))} hours since ${when(text_at(p, ["firstJoin"]))}, total level ${figure(number_at(p, ["globalData", "totalLevel"]))}, ${figure(number_at(p, ["globalData", "wars"]))} wars, ${figure(number_at(p, ["globalData", "raids", "total"]))} raids of which ${figure(number_at(p, ["globalData", "guildRaids", "total"]))} graids, ${figure(number_at(p, ["globalData", "dungeons", "total"]))} dungeons, ${figure(number_at(p, ["globalData", "completedQuests"]))} quests, ${figure(number_at(p, ["globalData", "mobsKilled"]))} mobs killed${past_guilds(reply.body)?}"
+    let head = "Minecraft name $who${if is_asker { " (this is the asker, nobody else)" } else { "" }}, $seen, ${if guild == "" { "no guild" } else { "${text_at(p, ["guild", "rank"]).lower()} of $guild" }}$week\nAll time: ${figure(number_at(p, ["playtime"]))} hours since ${when(text_at(p, ["firstJoin"]))}, total level ${figure(number_at(p, ["globalData", "totalLevel"]))}, ${figure(number_at(p, ["globalData", "wars"]))} wars, ${figure(number_at(p, ["globalData", "raids", "total"]))} raids of which ${figure(number_at(p, ["globalData", "guildRaids", "total"]))} graids, ${figure(number_at(p, ["globalData", "dungeons", "total"]))} dungeons, ${figure(number_at(p, ["globalData", "completedQuests"]))} quests, ${figure(number_at(p, ["globalData", "mobsKilled"]))} mobs killed${told_classes(p)}${past_guilds(reply.body)?}"
     let t = Table { title: "Raids of $who", note: "all time", series: ["raids", "graids"] }
     for (short, long) in RAIDS { t.rows.push(TableRow { name: "$short", values: [number_at(p, ["globalData", "raids", "list", "$long"]), number_at(p, ["globalData", "guildRaids", "list", "$long"])] }) }
     Numbers { head, table: t }
+}
+
+priv fn told_classes(p: std.json.Cursor) -> str {
+    let (all, boards) = (characters_of(p), boards_of(p))
+    "${if all.is_empty() { "\nThey hide their characters, so their class levels are unknown." } else { "\nHighest level per class: ${std.text.join(["${c.0} ${figure(c.1)}" for c in best_classes(all)], ", ")}." }}${if boards.is_empty() { "" } else { "\nBest places on leaderboards: ${told_places(boards, 4)}." }}"
 }
 
 priv const OF_PLAYERS: [str; 5] = ["wars", "raids", "graids", "playtime", "level"]
@@ -202,6 +207,90 @@ priv fn players_side_by_side(j: Job, names: Vec<str>, given: Input) -> Numbers n
         t.rows.push(TableRow { name: text_at(p, ["username"]), values: [number_at(p, where_of(s)) for s in t.series] })
     }
     Numbers { table: t, foot: if hidden.is_empty() { "" } else { "${std.text.join(hidden, ", ")} hide their stats, so nothing is known about them." } }
+}
+
+@derive(std.Json)
+priv struct Character { @std.Json(rename: "type") kind: str = "", nickname: Option<str> = .None, level: f64 = 0.0, @std.Json(rename: "totalLevel") total: f64 = 0.0, wars: f64 = 0.0, playtime: f64 = 0.0 }
+
+priv const TOP_LEVEL: f64 = 121.0
+priv const MOST_BOARDS: u64 = 25
+
+priv fn characters_of(p: std.json.Cursor) -> Vec<Character> {
+    let out: Vec<Character> = []
+    let all = p.field("characters") catch { std.json.Bad { .. } => return out }
+    if (all.kind() catch { std.json.Bad { .. } => .Null }) != .Object { return out }
+    while (all.next_field() catch { std.json.Bad { .. } => .None }) is .Some(c) { out.push(std.json.decode_bytes<Character>(c.value.raw() catch { std.json.Bad { .. } => continue }) catch { std.json.Bad { .. } => continue }) }
+    out.sort_by { a, b => if a.level > b.level { .Less } else if a.level < b.level { .Greater } else { b.total.to_u64().cmp(a.total.to_u64()) } }
+    out
+}
+
+priv fn boards_of(p: std.json.Cursor) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    let all = p.field("ranking") catch { std.json.Bad { .. } => return out }
+    if (all.kind() catch { std.json.Bad { .. } => .Null }) != .Object { return out }
+    while (all.next_field() catch { std.json.Bad { .. } => .None }) is .Some(b) { out.push((b.key_str() catch { std.json.Bad { .. } => continue }, b.value.as_f64() catch { std.json.Bad { .. } => continue })) }
+    out.sort_by { a, b => a.1.to_u64().cmp(b.1.to_u64()) }
+    out
+}
+
+priv fn best_classes(all: Vec<Character>) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    for c in all { if !out.any({ k => k.0 == c.kind.lower() }) { out.push((c.kind.lower(), c.level)) } }
+    out
+}
+
+priv fn told_places(all: Vec<(str, f64)>, most: u64) -> str { std.text.join(["${b.0} #${figure(b.1)}" for b in all.slice(0, std.num.min(all.len(), most))], ", ") }
+
+priv fn in_full(j: Job, names: Vec<str>) -> Vec<Reply> needs { Store, World } fails { Broken, Trouble } {
+    if names.is_empty() { let _ = wanted_player(j, "")? }
+    let paths: Vec<str> = []
+    for n in names { paths.push("player/${escaped(wanted_player(j, n)?)}?fullResult") }
+    several(paths, names)?
+}
+
+priv fn classes(j: Job, names: Vec<str>) -> Numbers needs { Store, World } fails { Broken, Trouble } {
+    let (hidden, heads): (Vec<str>, Vec<str>) = ([], [])
+    let known: Vec<(str, Vec<Character>)> = []
+    for reply in in_full(j, names)? {
+        let p = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+        let (who, all) = (text_at(p, ["username"]), characters_of(p))
+        if all.is_empty() { hidden.push(who.clone()); continue }
+        heads.push("$who: ${std.text.join(["${c.0} ${figure(c.1)}" for c in best_classes(all)], ", ")}")
+        known.push((who, all))
+    }
+    let foot = "${if hidden.is_empty() { "" } else { "${std.text.join(hidden, ", ")} hide their characters in the settings of Wynncraft, so their class levels are unknown, not low. " }}${figure(TOP_LEVEL)} is the highest level there is, so two at ${figure(TOP_LEVEL)} are equal."
+    if known.is_empty() { fail Trouble { why: foot } }
+    let t = Table { title: "Highest level per class", note: "right now", series: [k.0.clone() for k in known], kind: "columns" }
+    if known.len() == 1 {
+        t = Table { title: "Characters of ${known[0].0}", note: "right now", series: ["level", "total level", "wars", "playtime"], kind: "columns" }
+        for c in known[0].1 { t.rows.push(TableRow { name: "${c.kind.lower()}${if c.nickname is .Some(own) && own != "" { " ($own)" } else { "" }}", values: [c.level, c.total, c.wars, c.playtime] }) }
+    } else { for name in ["archer", "warrior", "mage", "assassin", "shaman"] {
+        t.rows.push(TableRow { name: "$name", values: [{ let best: f64 = 0.0; for c in best_classes(k.1) { if c.0 == name { best = c.1 } }; best } for k in known] })
+    } }
+    Numbers { head: "Highest level in each class. ${std.text.join(heads, ". ")}.", table: t, foot }
+}
+
+priv fn places(j: Job, names: Vec<str>) -> Numbers needs { Store, World } fails { Broken, Trouble } {
+    let all: Vec<(str, Vec<(str, f64)>)> = []
+    let notes: Vec<str> = []
+    for reply in in_full(j, names)? {
+        let p = std.json.Cursor.new(std.bytes.of_str(reply.body).view_of())
+        let (who, boards) = (text_at(p, ["username"]), boards_of(p))
+        notes.push("$who is on ${boards.len()} boards${if boards.is_empty() { "" } else { ", best places: ${told_places(boards, 5)}" }}${if characters_of(p).is_empty() { ". They hide their characters, which takes them off most boards" } else { "" }}")
+        all.push((who, boards))
+    }
+    if all.any({ a => a.1.is_empty() }) { return Numbers { head: "${std.text.join(notes, ". ")}. So there is nothing to compare." } }
+    let t = Table { title: "Places on leaderboards", note: "of all Wynncraft, 1 is the best", series: [a.0.clone() for a in all], kind: "columns" }
+    for b in all[0].1 {
+        let row = TableRow { name: b.0.clone() }
+        for a in all { for own in a.1 { if own.0 == b.0 { row.values.push(own.1) } } }
+        if row.values.len() == all.len() { t.rows.push(row) }
+    }
+    if t.rows.is_empty() { return Numbers { head: "${std.text.join(notes, ". ")}. No board has all of them, so an average would compare different things." } }
+    let count = t.rows.len()
+    let means = ["${t.series[at]} ${figure({ let sum: f64 = 0.0; for r in t.rows { sum += r.values[at] }; sum / count.to_f64() })}" for at in 0..t.series.len()]
+    t.rows.truncate(MOST_BOARDS)
+    Numbers { head: "Average place on ${if all.len() == 1 { "all $count boards" } else { "the $count boards that have all of them" }}, lower is better: ${std.text.join(means, ", ")}.", table: t, foot: "${std.text.join(notes, ". ")}." }
 }
 
 priv fn wanted_player(j: Job, name: str) -> str needs { Store, World } fails { Broken, Trouble } {
@@ -425,6 +514,8 @@ priv fn stats(j: Job, given: Input, now: u64) -> Numbers needs { Store, World } 
         "activity" if is_about_somebody => days_or_all_time(j, people, given, now)?,
         "guild" => if guilds_named.len() > 1 { guilds_side_by_side(guilds_named, given)? } else { guild(guilds_named[0], given, now)? },
         "player" => if people.len() > 1 { players_side_by_side(j, people, given)? } else { player(j, wanted_player(j, if people.is_empty() { "" } else { people[0].clone() })?, now)? },
+        "classes" => classes(j, people)?,
+        "places" => places(j, people)?,
         "progress" => progress(j, people, given, now)?,
         "activity" => activity(given, now)?,
         "guild_gains" => gains(false, given)?,
@@ -434,6 +525,6 @@ priv fn stats(j: Job, given: Input, now: u64) -> Numbers needs { Store, World } 
         "season_places" => season_places(given, now)?,
         "map" => territory_map()?,
         "graids" => graids(guilds_named, given, now)?,
-        _ => fail Trouble { why: "Pick one of guild, activity, player, progress, guild_gains, player_gains, leaderboard, seasons, season_places, map, graids" },
+        _ => fail Trouble { why: "Pick one of guild, activity, player, classes, places, progress, guild_gains, player_gains, leaderboard, seasons, season_places, map, graids" },
     }
 }
