@@ -34,7 +34,6 @@ export class Desk extends DurableObject {
     const { container } = this.ctx
     if (!container.running) {
       container.start({ image: container.images[image], instance: SIZES[image], enableInternet: false })
-      container.monitor().catch(error => console.error('The machine stopped', String(error?.message ?? error).slice(0, 200)))
       await container.setInactivityTimeout(IDLE)
     }
     const process = await container.exec(command, { stdin: new Response(input).body, signal: AbortSignal.timeout(PATIENCE) })
