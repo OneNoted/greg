@@ -2,6 +2,7 @@ import base64
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import time
 
@@ -28,13 +29,13 @@ LIGHTER = 'Draw what never changes once, into a picture or a canvas of its own, 
 TOO_SLOW = f'It draws too slowly to film it. {LIGHTER}'
 PLUGINS = ('gsap', 'SplitText', 'DrawSVGPlugin', 'MorphSVGPlugin', 'MotionPathPlugin', 'CustomEase', 'CustomBounce', 'CustomWiggle', 'Physics2DPlugin', 'ScrambleTextPlugin', 'TextPlugin', 'Flip')
 MAP = {'three': 'https://unpkg.com/three/build/three.module.js', 'three/addons/': 'https://unpkg.com/three/examples/jsm/', **{name: f'https://local/{name}' for name in ('d3', 'p5', 'roughjs', 'gsap')}}
-CHECK = '''() => {
+CHECK = '''least => {
   const seen = []
   const opacity = el => { let all = 1; for (let up = el; up; up = up.parentElement) all *= Number(getComputedStyle(up).opacity); return all }
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
   while (walker.nextNode()) {
     const [node, el] = [walker.currentNode, walker.currentNode.parentElement]
-    if (!node.data.trim() || el.closest('script,style') || !el.checkVisibility({ visibilityProperty: true }) || opacity(el) < 0.6) continue
+    if (!node.data.trim() || el.closest('script,style') || !el.checkVisibility({ visibilityProperty: true }) || opacity(el) < least) continue
     const range = document.createRange()
     range.selectNodeContents(node)
     let box = range.getBoundingClientRect()
@@ -47,7 +48,7 @@ CHECK = '''() => {
       box = new DOMRect(left, top, Math.max(0, Math.min(box.right, edge.right) - left), Math.max(0, Math.min(box.bottom, edge.bottom) - top))
     }
     if (box.width * box.height < whole * 0.35 || box.width < 2 || box.right < 0 || box.left > innerWidth || box.bottom < 0 || box.top > innerHeight) continue
-    const block = el.closest('h1,h2,h3,h4,p,li,td,text,div,section') ?? el
+    const block = el.closest('[aria-label]') ?? el.closest('h1,h2,h3,h4,p,li,td,text,div,section') ?? el
     const size = el instanceof SVGElement ? box.height * 0.8 : parseFloat(getComputedStyle(el).fontSize) * (el.getBoundingClientRect().height / (el.offsetHeight || 1) || 1)
     const same = seen.find(one => one.block === block)
     if (same) { same.text += node.data; same.x = Math.min(same.x, box.x); same.y = Math.min(same.y, box.y); same.right = Math.max(same.right, box.right); same.bottom = Math.max(same.bottom, box.bottom); continue }
@@ -57,7 +58,7 @@ CHECK = '''() => {
   for (const one of seen) {
     const sides = [one.x < -8 && 'left', one.right > innerWidth + 8 && 'right', one.y < -8 && 'top', one.bottom > innerHeight + 8 && 'bottom'].filter(Boolean)
     if (sides.length) told.push(['cut', `${name(one)} is cut off at the ${sides.join(' and ')}`])
-    if (one.size < 25 && one.text.trim().length > 2) told.push(['small', `${name(one)} is only ${Math.round(one.size)} px high`])
+    if (one.size < 36 && one.text.trim().length > 2) told.push(['small', `${name(one)} is only ${Math.round(one.size)} px high`])
   }
   for (let a = 0; a < seen.length; a++) for (let b = a + 1; b < seen.length; b++) {
     const [p, q] = [seen[a], seen[b]]
@@ -90,7 +91,7 @@ def page_of(job):
     return text
 
 
-def opened(browser, text, bpm, serve, told, name='.film.html'):
+def opened(browser, text, bpm, seconds, serve, told, name='.film.html'):
     page = browser.new_page(viewport={'width': WIDE, 'height': HIGH})
     page.set_default_timeout(70_000)
     page.on('pageerror', lambda error: told.append(f'Error: {str(error)[:400]}'))
@@ -98,7 +99,7 @@ def opened(browser, text, bpm, serve, told, name='.film.html'):
     page.route('**/*', serve)
     page.add_init_script(path=DESK / 'clock.js')
     head = ''.join(f'<script src="https://unpkg.com/gsap/dist/{name}.min.js"></script>' for name in PLUGINS)
-    given = f'<script>window.__given = {json.dumps({"bpm": bpm})}</script><script>{(DESK / "film.js").read_text()}</script>'
+    given = f'<script>window.__given = {json.dumps({"bpm": bpm, "seconds": seconds})}</script><script>{(DESK / "film.js").read_text()}</script>'
     start = '<!doctype html><html><head><meta charset="utf-8"><script type="importmap">' + json.dumps({'imports': MAP}) + f'</script><style>{(DESK / "film.css").read_text()}</style>{head}{given}'
     own = re.sub(r'<!doctype[^>]*>|</?(html|head)[^>]*>|<meta[^>]*>', '', text, flags=re.I)
     own = re.sub(r'<script[^>]+src=["\'][^"\']*gsap[^"\']*["\'][^>]*>\s*</script>', '', own, flags=re.I)
@@ -143,7 +144,7 @@ def stills(page, shoot, times, seconds, told):
         file = OUT / f'still-{at:.2f}.jpg'
         file.write_bytes(shoot())
         out.append((at, file))
-        for kind, what in page.evaluate(CHECK):
+        for kind, what in page.evaluate(CHECK, 0.6):
             noticed.setdefault((kind, what), []).append(at)
         with Image.open(file) as picture:
             low, high = zip(*picture.convert('RGB').resize((64, 36)).getextrema())
@@ -170,14 +171,25 @@ def stills(page, shoot, times, seconds, told):
     return out, parts
 
 
-def row(page, shoot, now, start, end, name):
-    taken, pace = [], {'step': 0.05}
+def row(page, shoot, start, end, name, told):
+    taken, pace, now, over, still = [], {'step': 0.05}, 0, {}, []
     for n in range(IN_A_ROW):
         at = start + (end - start) * n / (IN_A_ROW - 1)
         now = moved(page, now, at, pace)
         file = OUT / f'row-{name}-{n}.jpg'
         file.write_bytes(shoot())
         taken.append((at, file))
+        for kind, what in page.evaluate(CHECK, 0.2):
+            if kind == 'over':
+                over.setdefault(what, at)
+        with Image.open(file) as picture:
+            seen = np.asarray(picture.convert('L').resize((480, 270)), float)
+        if n and np.abs(seen - before).max() < 5:
+            still.append((taken[-2][0], at))
+        before = seen
+    told.extend(f'At {at:.1f} s {what}' for what, at in list(over.items())[:3])
+    if len(still) > 1 and sum(b - a for a, b in still) >= 0.5:
+        told.append(f'Nothing at all moves between {still[0][0]:.1f} and {still[-1][1]:.1f} s')
     sheet(taken, 4, 480, f'look-row-{name}.jpg')
 
 
@@ -188,9 +200,9 @@ def waited(path, until):
             raise SystemExit('late')
 
 
-def part(playwright, job, serve, number, bpm, start, end, until):
+def part(playwright, job, serve, number, bpm, start, end, whole, until):
     browser = playwright.chromium.launch(args=ARGUMENTS)
-    page, shoot = opened(browser, pathlib.Path('/tmp/film.html').read_text(), bpm, serve, [], f'.film-{number}.html')
+    page, shoot = opened(browser, pathlib.Path('/tmp/film.html').read_text(), bpm, whole, serve, [], f'.film-{number}.html')
     page.evaluate(STEP, start * 1000)
     shoot()
     (OUT / f'ready-{number}').touch()
@@ -202,26 +214,24 @@ def part(playwright, job, serve, number, bpm, start, end, until):
     (OUT / f'pace-{number}.new').write_text(str((time.monotonic() - began) / 4))
     (OUT / f'pace-{number}.new').rename(OUT / f'pace-{number}')
     waited(OUT / 'rate', until)
-    rate, most = map(int, (OUT / 'rate').read_text().split())
-    command = ['ffmpeg', '-y', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', str(rate), '-i', '-', '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'animation', '-crf', '17', '-maxrate', str(most), '-bufsize', str(most // 2), '-pix_fmt', 'yuv420p', '-threads', '2', str(OUT / f'part-{number}.mp4')]
+    rate = int((OUT / 'rate').read_text())
     frames = round((end - start) * rate)
-    with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+    with open(OUT / f'part-{number}.mjpeg', 'wb') as reel:
         for at in range(frames + 1):
             picture = shoot(95)
             if at in {0, frames}:
                 (OUT / f'edge-{number}-{"first" if at == 0 else "next"}.jpg').write_bytes(picture)
             if at < frames:
-                encoder.stdin.write(picture)
+                reel.write(picture)
                 page.evaluate(STEP, 1000 / rate)
             if time.time() > until:
                 raise SystemExit('late')
-        encoder.stdin.close()
     browser.close()
 
 
 def filmed(seconds, bpm, track, count, told):
     marks, until = [round(seconds * n / count) for n in range(count)] + [seconds], time.time() + PATIENCE
-    workers = [subprocess.Popen(['python3', str(DESK / 'browse.py'), *map(str, (n, bpm, marks[n], marks[n + 1], until))], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for n in range(count)]
+    workers = [subprocess.Popen(['python3', str(DESK / 'browse.py'), *map(str, (n, bpm, marks[n], marks[n + 1], seconds, until))], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for n in range(count)]
     def all_have(name):
         while all(worker.poll() is None for worker in workers):
             if all((OUT / f'{name}-{n}').exists() for n in range(count)):
@@ -232,9 +242,9 @@ def filmed(seconds, bpm, track, count, told):
         (OUT / 'go').touch()
     if all_have('pace'):
         needs = max(float(path.read_text()) * (marks[n + 1] - marks[n]) for n, path in enumerate(paces)) * 1.12
-        left = until - time.time() - 5
+        left = until - time.time() - 8 - seconds * 1.1
         rate = next((rate for rate in RATES if needs * rate < min(left, 50 if rate == 60 else left)), RATES[-1])
-        (OUT / 'rate.new').write_text(f'{rate} {int(BYTES * 7.4 / seconds) - 165_000}')
+        (OUT / 'rate.new').write_text(str(rate))
         (OUT / 'rate.new').rename(OUT / 'rate')
         if rate < 30:
             told.append(f'It draws so slowly that it has only {rate} pictures a second and stutters. {LIGHTER}')
@@ -244,15 +254,18 @@ def filmed(seconds, bpm, track, count, told):
     for n in range(1, count):
         with Image.open(OUT / f'edge-{n - 1}-next.jpg') as before, Image.open(OUT / f'edge-{n}-first.jpg') as after:
             away = np.abs(np.asarray(before.convert('L').resize((160, 90)), float) - np.asarray(after.convert('L').resize((160, 90)), float))
-        if away.mean() > 2.5:
+        if away.mean() > 2.5 or np.percentile(away, 99.5) > 60:
             told.append(f'The film jumps at {marks[n]:.1f} s: something there grows from frame to frame, instead of depending only on the time')
-    (OUT / 'parts.txt').write_text(''.join(f"file 'part-{n}.mp4'\n" for n in range(count)))
-    sound = ['-i', str(track), '-c:a', 'aac', '-b:a', '160k', '-t', f'{seconds:.3f}'] if track else []
-    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', str(OUT / 'parts.txt'), *sound, '-c:v', 'copy', '-movflags', '+faststart', str(OUT / 'card-1.mp4')], check=True)
-    film = OUT / 'card-1.mp4'
-    if film.stat().st_size > BYTES * 1.04:
-        film.rename(OUT / 'big.mp4')
-        subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(OUT / 'big.mp4'), '-vf', 'scale=1280:-2', '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', str(int(BYTES * 7 / seconds) - 165_000), '-maxrate', str(int(BYTES * 8 / seconds)), '-bufsize', str(int(BYTES * 4 / seconds)), '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', str(film)], check=True)
+    film, most = OUT / 'card-1.mp4', int(BYTES * 7.6 / seconds) - 165_000
+    sound = ['-i', str(track), '-c:a', 'aac', '-b:a', '160k'] if track else []
+    command = ['ffmpeg', '-y', '-loglevel', 'error', '-f', 'mjpeg', '-framerate', str(rate), '-i', '-', *sound, '-t', f'{seconds:.3f}', '-c:v', 'libx264', '-preset', 'faster', '-tune', 'animation', '-crf', '17', '-maxrate', str(most), '-bufsize', str(most // 2), '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(film)]
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+        for n in range(count):
+            with open(OUT / f'part-{n}.mjpeg', 'rb') as reel:
+                shutil.copyfileobj(reel, encoder.stdin, 2 ** 20)
+        encoder.stdin.close()
+    if encoder.returncode:
+        raise SystemExit('The film could not be put together')
     return film, rate
 
 
@@ -274,7 +287,7 @@ def make(playwright, job, serve, told):
     times = asked or [at for start, end in rows for at in (start, end)] or [0, *(seconds * (n + 0.5) / 11 for n in range(10)), seconds - 0.05]
     browser = playwright.chromium.launch(args=ARGUMENTS)
     began = time.monotonic()
-    page, shoot = opened(browser, text, bpm, serve, told)
+    page, shoot = opened(browser, text, bpm, seconds, serve, told)
     ready = time.monotonic() - began
     taken, count = stills(page, shoot, times, seconds, told)
     if ready > 12:
@@ -284,10 +297,15 @@ def make(playwright, job, serve, told):
     if unknown:
         told.append(f'There is no sound called {", ".join(unknown)}, only {", ".join([*tune.CUES, *tune.SILENT])}')
         cues = [one for one in cues if one['name'] not in unknown]
+    told.extend(tune.score(seconds, mood, cues))
+    short = [(one, 0.7 + 0.3 * len(one['text'].split())) for one in page.evaluate('window.__film?.texts ?? []')]
+    short = [f'“{one["text"][:40]}” for {max(0, one["to"] - one["from"]):.1f} s and needs {need:.1f}' for one, need in short if one['to'] - one['from'] < need - 0.1]
+    if short:
+        told.append('Too short to read: ' + ', '.join(short[:5]))
     page.close()
     for n, (start, end) in enumerate(rows):
-        page, shoot = opened(browser, text, bpm, serve, [])
-        row(page, shoot, 0, start, end, n)
+        page, shoot = opened(browser, text, bpm, seconds, serve, [])
+        row(page, shoot, start, end, n, told)
         page.close()
     browser.close()
     if asked or rows:
@@ -306,9 +324,10 @@ def make(playwright, job, serve, told):
         track = OUT / 'track.wav'
         tune.compose(seconds, mood, cues, track, own)
     film, rate = filmed(seconds, bpm, track, count, told)
-    still = subprocess.run(['ffmpeg', '-hide_banner', '-i', str(film), '-vf', 'fps=10,scale=480:-2,freezedetect=n=0.0006:d=1.4', '-an', '-f', 'null', '-'], capture_output=True, text=True).stderr
+    still = subprocess.run(['ffmpeg', '-hide_banner', '-i', str(film), '-vf', 'fps=15,scale=640:-2,freezedetect=n=0.0004:d=0.6', '-an', '-f', 'null', '-'], capture_output=True, text=True).stderr
     starts, ends = re.findall(r'freeze_start: ([\d.]+)', still), re.findall(r'freeze_end: ([\d.]+)', still)
-    for n, start in enumerate(starts[:3]):
-        end = float(ends[n]) if n < len(ends) else seconds
-        told.append(f'Nothing at all moves from {float(start):.1f} to {end:.1f} s')
-    told.append(f'{seconds:.1f} s, {rate} frames a second{", with sound" if track else ", without sound"}')
+    frozen = [(float(start), float(ends[n]) if n < len(ends) else seconds) for n, start in enumerate(starts)]
+    frozen = [(start, end) for start, end in frozen if end < seconds - 0.2 or end - start > 2]
+    if frozen:
+        told.append('Nothing at all moves ' + ', '.join(f'from {start:.1f} to {end:.1f} s' for start, end in frozen[:6]))
+    told.append(f'{seconds:.1f} s, {rate} frames a second{"" if rate == 60 else ", because drawing is too slow for 60"}{", with sound" if track else ", without sound"}')

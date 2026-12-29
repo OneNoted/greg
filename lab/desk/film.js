@@ -1,6 +1,6 @@
 (() => {
-  const { bpm } = window.__given
-  const film = window.__film = { cues: [] }
+  const { bpm, seconds: length } = window.__given
+  const film = window.__film = { cues: [], texts: [] }
   gsap.registerPlugin(...['SplitText', 'DrawSVGPlugin', 'MorphSVGPlugin', 'MotionPathPlugin', 'CustomEase', 'CustomBounce', 'CustomWiggle', 'Physics2DPlugin', 'ScrambleTextPlugin', 'TextPlugin', 'Flip'].map(name => window[name]).filter(Boolean))
   gsap.ticker.lagSmoothing(0)
   gsap.defaults({ lazy: false })
@@ -31,6 +31,39 @@
     }
   }
 
+  const worlds = new Set()
+  const drift = (el, until) => {
+    const [from, start, lasts] = [el.__at, el.__until, until - el.__until]
+    const to = { ...from, zoom: from.zoom * (1 + Math.min(0.035, 0.009 * lasts)), turn: from.turn + Math.min(0.4, 0.09 * lasts) }
+    const way = { p: 0 }
+    el.__at = to
+    el.__until = until
+    gsap.to(way, { p: 1, delay: start, duration: lasts, ease: 'sine.inOut', onUpdate: () => {
+      el.style.transformOrigin = '0 0'
+      el.style.transform = `translate(960px, 540px) rotate(${from.turn + (to.turn - from.turn) * way.p}deg) scale(${from.zoom * (to.zoom / from.zoom) ** way.p}) translate(${-from.x}px, ${-from.y}px)`
+    } })
+  }
+  addEventListener('load', () => { for (const el of worlds) if (length - el.__until > 0.3) drift(el, length) })
+
+  window.words = (what, from = 0, to, { by = 'lines', gap = 0.08 } = {}) => {
+    const el = one(what)
+    if (to >= length - 0.05) to = undefined
+    film.texts.push({ text: el.textContent.replace(/\s+/g, ' ').trim(), from: from <= 0 ? 0 : from + 0.5, to: to ? to - 0.4 : length })
+    const split = new SplitText(el, { type: by === 'lines' ? 'lines' : `lines,${by}`, mask: 'lines', linesClass: 'line' })
+    const pieces = split[by]
+    gsap.set(el, { visibility: from <= 0 ? 'visible' : 'hidden' })
+    if (from > 0) {
+      gsap.set(el, { visibility: 'visible', delay: from })
+      gsap.fromTo(pieces, { yPercent: 125 }, { yPercent: 0, delay: from, duration: 0.75, stagger: gap, ease: 'power4.out' })
+    }
+    if (to) {
+      const each = Math.min(gap / 2, 0.2 / pieces.length)
+      gsap.to(pieces, { yPercent: -125, delay: to - 0.32 - each * (pieces.length - 1), duration: 0.32, stagger: each, ease: 'power3.in', overwrite: 'auto' })
+      gsap.set(el, { visibility: 'hidden', delay: to })
+    }
+    return split
+  }
+
   window.camera = (world, { x, y, on, zoom = 1, turn = 0 }, at = 0, seconds = 0, ease = 'power2.inOut') => {
     const el = one(world)
     if (on) {
@@ -38,14 +71,17 @@
       ;[x, y] = [target.offsetWidth / 2, target.offsetHeight / 2]
       for (let up = target; up && up !== el; up = up.offsetParent) [x, y] = [x + up.offsetLeft, y + up.offsetTop]
     }
-    const [from, to] = [el.__at ?? { x: 960, y: 540, zoom: 1, turn: 0 }, { x: x ?? 960, y: y ?? 540, zoom, turn }]
+    const to = { x: x ?? 960, y: y ?? 540, zoom, turn }
+    if (at > (el.__until ?? Infinity) + 0.05) drift(el, at)
+    const from = el.__at ?? { x: 960, y: 540, zoom: 1, turn: 0 }
     const [fly, way] = [flight(from, to), { p: 0 }]
     const put = p => {
       const now = p === 1 ? to : fly(p)
       el.style.transformOrigin = '0 0'
       el.style.transform = `translate(960px, 540px) rotate(${from.turn + (to.turn - from.turn) * p}deg) scale(${now.zoom}) translate(${-now.x}px, ${-now.y}px)`
     }
-    el.__at = to
+    Object.assign(el, { __at: to, __until: at + seconds, __put: undefined })
+    worlds.add(el)
     if (!at && !seconds) return put(1)
     return gsap.to(way, { p: 1, delay: at, duration: Math.max(0.001, seconds), ease, onUpdate: () => put(way.p) })
   }

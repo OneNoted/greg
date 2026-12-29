@@ -6,7 +6,7 @@ import numpy as np
 RATE = 44_100
 SLOW = 64
 CUES = {}
-SILENT = {'turn'}
+SILENT = {'turn', 'hush', 'drop', 'end'}
 DRY = {'tick', 'type', 'pop', 'glitch', 'swish'}
 WET = {'playful': (0.18, 0.12), 'bright': (0.26, 0.2), 'drive': (0.26, 0.12), 'night': (0.45, 0.35), 'tense': (0.45, 0.25), 'calm': (0.55, 0.35)}
 MOODS = {
@@ -100,16 +100,49 @@ def echo(sound, seconds, again=0.42, times=4):
     return out
 
 
+def plan(seconds, mood, marks):
+    beat, many = 60 / MOODS[mood]['bpm'], len(MOODS[mood]['layers'])
+    beats = seconds / beat
+    snapped = [(round(one['at'] / beat * 2) / 2, one['name']) for one in marks if one['name'] in SILENT]
+    ends = [at for at, name in snapped if name == 'end' and at <= beats - 1]
+    last = max(ends) if ends else max(0, 4 * int((beats - 3) // 4))
+    inner = sorted({at: name for at, name in snapped if name != 'end' and 1 <= at < last}.items())
+    if not inner:
+        return last, [(0, None)]
+    parts, level = [(0, 1)], 1
+    for n, (at, name) in enumerate(inner):
+        left = len([1 for _, other in inner[n:] if other == 'turn'])
+        level = 0 if name == 'hush' else many if name == 'drop' else min(many, max(level, 1) + max(1, round((many - max(level, 1)) / max(1, left))))
+        parts.append((at, level))
+    return last, parts
+
+
+def score(seconds, mood, cues):
+    told, loud = [], {'hit', 'boom', 'ding', *SILENT}
+    if mood in MOODS:
+        beat, (last, parts) = 60 / MOODS[mood]['bpm'], plan(seconds, mood, cues)
+        many = len(MOODS[mood]['layers'])
+        how = lambda level: 'grows by itself' if level is None else 'hushed' if level == 0 else 'full' if level == many else f'{level} of {many} layers'
+        told.append(f'{mood}: {MOODS[mood]["bpm"]} beats a minute, a bar is {4 * beat:.2f} s. ' + ', '.join(f'{at * beat:.1f} s {how(level)}' for at, level in parts) + f', final chord at {last * beat:.1f} s')
+        off = [one for one in cues if one['name'] in loud and abs(one['at'] / beat * 2 - round(one['at'] / beat * 2)) * beat / 2 > 0.05]
+        if off:
+            told.append('Beside the beat: ' + ', '.join(f'{one["name"]} at {one["at"]:.2f}' for one in off[:5]))
+        if seconds - last * beat < 1.8:
+            told.append(f'Only {seconds - last * beat:.1f} s are left after the final chord, 2.5 to 3.5 let it ring')
+    for one in cues:
+        if one['name'] == 'rise' and not any(abs(other['at'] - one['at']) < 0.12 for other in cues if other['name'] in loud):
+            told.append(f'The rise at {one["at"]:.2f} s leads to nothing: put a hit, boom, turn, drop or end on that second')
+    return told
+
+
 class Band:
-    def __init__(self, seconds, mood, turns, seed):
+    def __init__(self, seconds, mood, marks, seed):
         self.name, self.mood, self.noise = mood, MOODS[mood], np.random.default_rng(seed)
         self.beat, self.seconds = 60 / self.mood['bpm'], seconds
         self.beats, self.size = seconds / self.beat, int((seconds + 4) * RATE)
         self.buses = {name: np.zeros((self.size, 2)) for name in ('keys', 'pad', 'low', 'drum', 'dry')}
         self.kicks, self.made = [], {}
-        cuts = sorted({round(at / self.beat * 2) / 2 for at in turns if 2 <= at / self.beat <= self.beats - 1.5})
-        self.last = cuts[-1] if cuts and self.beats - cuts[-1] <= 9 else max(0, 4 * int((self.beats - 2.5) // 4))
-        self.starts = [0, *[cut for cut in cuts if cut < self.last]]
+        self.last, self.parts = plan(seconds, mood, marks)
 
     def put(self, bus, sound, at, loud=1.0):
         start = int((at * self.beat + self.noise.uniform(0, 0.005)) * RATE)
@@ -312,14 +345,15 @@ class Band:
                     self.tom(start + at, note, loud * (0.75 if self.name == 'tense' else 1))
 
     def sound(self):
-        layers, ends = self.mood['layers'], [*self.starts[1:], self.last]
-        for index, (start, end) in enumerate(zip(self.starts, ends)):
+        layers, ends = self.mood['layers'], [*[start for start, _ in self.parts[1:]], self.last]
+        for (start, level), end in zip(self.parts, ends):
             bar, at = 0, start
             while at < end - 0.01:
-                along = at / max(1, self.last)
-                level = min(len(layers), 1 + bar // 2) if len(self.starts) == 1 else min(len(layers), 1 + round(index * (len(layers) - 1) / max(1, len(self.starts) - 1)) + (bar >= 4))
-                for layer in layers[:level]:
-                    self.bar(layer, at, bar, end - at, 0.08 + 0.92 * along, level)
+                now = level if level is not None else min(len(layers), 1 + bar // 2)
+                if now == 0:
+                    self.pad([self.mood['root'] + step for step in self.mood['chords'][bar % 4][1:4]], at, min(4, end - at), 0.1, 0.6, 0.8)
+                for layer in layers[:now]:
+                    self.bar(layer, at, bar, end - at, 0.08 + 0.92 * at / max(1, self.last) if now else 0.1, now)
                 bar, at = bar + 1, at + 4
         tonic, left = [self.mood['root'] + step for step in self.mood['end']], self.beats - self.last
         self.pad(tonic, self.last, left + 2, 0.45 if self.name == 'tense' else 1.1, 0.85, 0.06)
@@ -379,13 +413,14 @@ def swish(key, noise):
 @cue(0)
 def pop(key, noise):
     time = span(0.16)
-    return both(swept(380 + 560 * np.minimum(1, time / 0.032)) * np.exp(-time * 34) * np.minimum(1, time / 0.001), 0.3)
+    return both(swept((380 + 560 * np.minimum(1, time / 0.032)) * noise.uniform(0.9, 1.12)) * np.exp(-time * 34) * np.minimum(1, time / 0.001), 0.3)
 
 
 @cue(0)
 def tick(key, noise):
     time = span(0.06)
-    return both((np.sin(2 * np.pi * 950 * time) + 0.45 * np.sin(2 * np.pi * 2_150 * time)) * np.exp(-time * 190) * np.minimum(1, time / 0.0006), 0.3)
+    tone = noise.uniform(0.9, 1.12)
+    return both((np.sin(2 * np.pi * 950 * tone * time) + 0.45 * np.sin(2 * np.pi * 2_150 * tone * time)) * np.exp(-time * 190) * np.minimum(1, time / 0.0006), 0.3)
 
 
 @cue(0)
@@ -470,7 +505,7 @@ def compose(seconds, mood, cues, out, own=None, seed=7):
     noise, size = np.random.default_rng(seed), int(seconds * RATE)
     mix = np.zeros((size, 2))
     if mood in MOODS:
-        music = Band(seconds, mood, [one['at'] for one in cues if one['name'] == 'turn'], seed).sound()
+        music = Band(seconds, mood, cues, seed).sound()
         mix += music * 0.155 / level(music)
     elif own:
         sound = heard(own, seconds)
@@ -486,8 +521,9 @@ def compose(seconds, mood, cues, out, own=None, seed=7):
         if at < size:
             (dry if one['name'] in DRY else wet)[at:at + len(sound)] += sound[:len(dry) - at]
     mix += (dry + wet + 0.22 * room(wet, 1.4, noise, 2_200, 0.014))[:size]
-    fade = min(size, int(1.1 * RATE))
-    mix[-fade:] *= np.linspace(1, 0, fade)[:, None] ** 1.8
+    rest = seconds - plan(seconds, mood, cues)[0] * 60 / MOODS[mood]['bpm'] if mood in MOODS else 1.5
+    fade = min(size, int(min(1.6, max(0.4, rest * 0.4)) * RATE))
+    mix[-fade:] *= np.linspace(1, 0, fade)[:, None] ** 1.5
     mix = np.tanh(mix * 1.12) * 0.93
     with wave.open(str(out), 'wb') as file:
         file.setnchannels(2)

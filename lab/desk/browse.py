@@ -93,7 +93,7 @@ with sync_playwright() as playwright:
     if job['do'] == 'film':
         import film
         if len(sys.argv) > 1:
-            film.part(playwright, job, serve, int(sys.argv[1]), int(sys.argv[2]), *map(float, sys.argv[3:6]))
+            film.part(playwright, job, serve, int(sys.argv[1]), int(sys.argv[2]), *map(float, sys.argv[3:7]))
             sys.exit(0)
         film.make(playwright, job, serve, told)
         print(json.dumps(list(dict.fromkeys(told))[:10]))
