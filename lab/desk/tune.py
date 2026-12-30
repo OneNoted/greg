@@ -501,7 +501,7 @@ def level(sound):
     return max(1e-6, np.sqrt((parts[parts > parts.max() * 0.2] ** 2).mean()))
 
 
-def compose(seconds, mood, cues, out, own=None, seed=7):
+def compose(seconds, mood, cues, out, own=None, seed=7, voice=None):
     noise, size = np.random.default_rng(seed), int(seconds * RATE)
     mix = np.zeros((size, 2))
     if mood in MOODS:
@@ -524,6 +524,13 @@ def compose(seconds, mood, cues, out, own=None, seed=7):
     rest = seconds - plan(seconds, mood, cues)[0] * 60 / MOODS[mood]['bpm'] if mood in MOODS else 1.5
     fade = min(size, int(min(1.6, max(0.4, rest * 0.4)) * RATE))
     mix[-fade:] *= np.linspace(1, 0, fade)[:, None] ** 1.5
+    if voice is not None:
+        said = np.zeros(size)
+        said[:min(size, len(voice))] = voice[:size]
+        window = int(0.08 * RATE)
+        loud = np.convolve(np.abs(said), np.ones(window) / window, 'same')
+        mix *= (1 - 0.6 * np.clip(loud / (loud.max() + 1e-9) * 6, 0, 1))[:, None]
+        mix += said[:, None] * 0.3 / level(np.column_stack([said, said]))
     mix = np.tanh(mix * 1.12) * 0.93
     with wave.open(str(out), 'wb') as file:
         file.setnchannels(2)

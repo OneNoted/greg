@@ -72,6 +72,12 @@ CHECK = '''least => {
 }'''
 
 
+def sized(job):
+    global WIDE, HIGH, RATES
+    if job.get('shape') == 'tall':
+        WIDE, HIGH, RATES = 720, 1280, (30, 24, 15)
+
+
 def page_of(job):
     kept = pathlib.Path('/tmp/film.html')
     text = job.get('text') or ''
@@ -101,12 +107,12 @@ def opened(browser, text, bpm, seconds, serve, told, name='.film.html'):
     page.add_init_script(path=DESK / 'clock.js')
     head = ''.join(f'<script src="https://unpkg.com/gsap/dist/{name}.min.js"></script>' for name in PLUGINS)
     given = f'<script>window.__given = {json.dumps({"bpm": bpm, "seconds": seconds})}</script><script>{(DESK / "film.js").read_text()}</script>'
-    start = '<!doctype html><html><head><meta charset="utf-8"><script type="importmap">' + json.dumps({'imports': MAP}) + f'</script><style>{(DESK / "film.css").read_text()}</style>{head}{given}'
+    start = '<!doctype html><html><head><meta charset="utf-8"><script type="importmap">' + json.dumps({'imports': MAP}) + f'</script><style>{(DESK / "film.css").read_text()}html,body{{width:{WIDE}px;height:{HIGH}px}}</style>{head}{given}'
     own = re.sub(r'<!doctype[^>]*>|</?(html|head)[^>]*>|<meta[^>]*>', '', text, flags=re.I)
     own = re.sub(r'<script[^>]+src=["\'][^"\']*gsap[^"\']*["\'][^>]*>\s*</script>', '', own, flags=re.I)
     (WORK / name).write_text(start + ('' if re.search(r'<body', own, re.I) else '</head><body>') + own)
     page.goto(f'http://desk/{name}', wait_until='load')
-    page.evaluate('document.fonts.ready.then(() => true)')
+    page.evaluate('Promise.all([document.fonts.ready, window.__ready]).then(() => true)')
     page.wait_for_timeout(350)
     for _ in range(2):
         page.evaluate(STEP, 0.5)
@@ -207,6 +213,7 @@ def waited(path, until):
 
 
 def part(playwright, job, serve, number, bpm, start, end, whole, until):
+    sized(job)
     browser = playwright.chromium.launch(args=ARGUMENTS)
     page, shoot = opened(browser, pathlib.Path('/tmp/film.html').read_text(), bpm, whole, serve, [], f'.film-{number}.html')
     page.evaluate(STEP, start * 1000)
@@ -276,6 +283,7 @@ def filmed(seconds, bpm, track, count, told):
 
 
 def make(playwright, job, serve, told):
+    sized(job)
     text = page_of(job)
     seconds = float(job.get('seconds') or 0)
     if not 1 <= seconds <= LONGEST:
@@ -326,9 +334,9 @@ def make(playwright, job, serve, told):
         raise SystemExit('\n'.join(broken[:4]))
     sheet(taken, 4, 480, 'look-0.jpg')
     track = None
-    if mood in tune.MOODS or own or any(one['name'] not in tune.SILENT for one in cues):
+    if job.get('voice') or mood in tune.MOODS or own or any(one['name'] not in tune.SILENT for one in cues):
         track = OUT / 'track.wav'
-        tune.compose(seconds, mood, cues, track, own)
+        tune.compose(seconds, mood, cues, track, own, voice=np.load(job['voice']) if job.get('voice') else None)
     film, rate = filmed(seconds, bpm, track, count, told)
     still = subprocess.run(['ffmpeg', '-hide_banner', '-i', str(film), '-vf', 'fps=15,scale=640:-2,freezedetect=n=0.0004:d=0.6', '-an', '-f', 'null', '-'], capture_output=True, text=True).stderr
     starts, ends = re.findall(r'freeze_start: ([\d.]+)', still), re.findall(r'freeze_end: ([\d.]+)', still)

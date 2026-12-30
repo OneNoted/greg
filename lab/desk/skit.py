@@ -1,0 +1,242 @@
+import re
+
+import numpy as np
+
+import voice as speech
+
+RATE = 44_100
+SETS = ('stage', 'office', 'street', 'bunker', 'garden', 'tavern', 'shop', 'classroom', 'bedroom', 'castle', 'space', 'void')
+TIMES = ('day', 'sunset', 'night')
+MOODS = ('neutral', 'happy', 'smug', 'angry', 'sad', 'shocked', 'scared', 'deadpan', 'laughing', 'suspicious', 'crying', 'evil')
+ACTIONS = ('waves', 'jumps', 'points', 'nods', 'shakes', 'dances', 'falls', 'spins', 'panics', 'facepalms', 'shrugs', 'bows', 'sneaks', 'types', 'explodes')
+SOUNDS = {'boom': 0, 'hit': 0, 'ding': 0, 'glitch': 0, 'pop': 0, 'whoosh': 0, 'shimmer': 0, 'tick': 0}
+HAIR = ('short', 'long', 'curly', 'spiky', 'bun', 'bald', 'cap', 'beanie', 'crown', 'helmet', 'wizard', 'hood', 'ears', 'topper')
+CAMERAS = ('wide', 'close', 'medium', 'two', 'over', 'low', 'top', 'behind')
+COLOURS = {'red': '#c8372d', 'orange': '#e2682a', 'yellow': '#eeb62b', 'green': '#3f8f4f', 'teal': '#1f8a86', 'blue': '#2f62b5', 'navy': '#263a63', 'purple': '#7a4fc0', 'pink': '#e57aa8', 'white': '#ece9e2', 'grey': '#7d8087', 'gray': '#7d8087', 'black': '#2a2a30', 'brown': '#6b4429', 'blond': '#e3b85a', 'blonde': '#e3b85a', 'gold': '#d9a520', 'silver': '#c5cad2', 'lightblue': '#86c5e8', 'ginger': '#c2592a', 'cream': '#ead9b5'}
+SKINS = {'light': '#f0c3a0', 'pale': '#f6d9c4', 'tan': '#d79b6c', 'brown': '#9b6440', 'dark': '#6a4129', 'yellow': '#f5cd30', 'green': '#74b35a', 'grey': '#9aa0a8', 'blue': '#6fa8dc'}
+TURNS = [('robot', 0), ('deep', 0), ('squeaky', 0), ('british', 0), ('old', 0), ('robot', 22), ('deep', 14)]
+LONGEST = 48
+CHUNK = 15
+
+
+class Wrong(Exception):
+    pass
+
+
+def colour(said, known=COLOURS):
+    said = said.strip().lower().replace(' ', '')
+    if re.fullmatch(r'#[0-9a-f]{6}', said):
+        return said
+    if said not in known:
+        raise Wrong(f'There is no colour {said}. Take {", ".join(known)}, or #rrggbb')
+    return known[said]
+
+
+def cast_of(line, number):
+    found = re.match(r'(?i)cast\s+([\w.-]+)\s*:?\s*(.*)', line)
+    name, kind, height = found[1], *TURNS[number % len(TURNS)]
+    one = {'name': name, 'shirt': list(COLOURS.values())[(number * 5 + 1) % 9], 'trousers': '#2b3a5c', 'skin': SKINS['light'], 'hair': 'short', 'hairColour': '#3b2519', 'label': '', 'face': '', 'robot': False, 'size': 1.0, 'voice': kind, 'height': height}
+    for part in filter(None, (piece.strip() for piece in found[2].split(','))):
+        key, _, value = part.partition(' ')
+        key, value = key.lower(), value.strip()
+        if key == 'avatar':
+            one['face'] = f'{re.sub(r"[^0-9]", "", value)}.png'
+        elif key == 'robot':
+            one['robot'] = True
+        elif key in {'shirt', 'trousers'}:
+            one[key] = colour(value)
+        elif key == 'skin':
+            one['skin'] = colour(value, {**COLOURS, **SKINS})
+        elif key == 'hair':
+            words = value.lower().split()
+            one['hair'] = next((word for word in words if word in HAIR), one['hair'])
+            shade = next((word for word in words if word in COLOURS or word.startswith('#')), None)
+            one['hairColour'] = colour(shade) if shade else one['hairColour']
+            wrong = [word for word in words if word not in HAIR and word not in COLOURS and not word.startswith('#')]
+            if wrong:
+                raise Wrong(f'hair {wrong[0]}: take one of {", ".join(HAIR)}, with a colour')
+        elif key == 'voice':
+            if value.lower() not in speech.VOICES:
+                raise Wrong(f'There is no voice {value}. Take {", ".join(speech.VOICES)}')
+            one['voice'], one['height'] = value.lower(), 0
+        elif key == 'label':
+            one['label'] = value.strip('"')[:12]
+        elif key in {'small', 'big'}:
+            one['size'] = 0.72 if key == 'small' else 1.25
+        else:
+            raise Wrong(f'cast {name}: I don\'t know “{part}”. There are avatar ID, robot, shirt, trousers, skin, hair, label, voice, small, big')
+    return one
+
+
+def written(text):
+    cast, scenes = {}, []
+    for number, raw in enumerate(text.replace('\r', '').split('\n'), 1):
+        line = raw.strip()
+        if not line or line.startswith('//'):
+            continue
+        try:
+            if re.match(r'(?i)cast\s', line):
+                one = cast_of(line, len(cast))
+                cast[one['name'].lower()] = one
+                continue
+            if re.match(r'(?i)scene\s', line):
+                parts = [part.strip() for part in line[6:].split(',')]
+                place = next((part.lower() for part in parts if part.lower() in SETS), None)
+                if not place:
+                    raise Wrong(f'the set has to be one of {", ".join(SETS)}')
+                sign = next((re.sub(r'(?i)^sign\s+', '', part).strip('"') for part in parts if part.lower().startswith('sign ')), '')
+                scenes.append({'set': place, 'time': next((part.lower() for part in parts if part.lower() in TIMES), 'day'), 'sign': sign[:22], 'who': [name.lower() for part in parts if part.lower().startswith('with ') for name in re.split(r'\s+and\s+|\s+', part[5:]) if name.lower() != 'and'], 'beats': []})
+                for name in scenes[-1]['who']:
+                    if name not in cast:
+                        raise Wrong(f'“{name}” is not in the cast')
+                continue
+            if not scenes:
+                scenes.append({'set': 'void', 'time': 'day', 'sign': '', 'who': [], 'beats': []})
+            beats = scenes[-1]['beats']
+            if line.startswith('['):
+                beats += [directed(part.strip(), cast) for part in line.strip('[]').split(';') if part.strip()]
+                continue
+            found = re.match(r'([\w.-]+)\s*(?:\(([^)]*)\))?\s*:\s*(.+)', line)
+            if not found or found[1].lower() not in cast and found[1].lower() != 'narrator':
+                raise Wrong(f'“{line[:50]}” is neither CAST, SCENE, [direction] nor NAME (mood): words. The cast is {", ".join(cast) or "empty"}')
+            hints = [hint.strip().lower() for hint in (found[2] or '').split(',') if hint.strip()]
+            for hint in hints:
+                if hint not in MOODS and hint not in ACTIONS and hint.split()[0] not in CAMERAS:
+                    raise Wrong(f'({hint}): moods are {", ".join(MOODS)}; actions are {", ".join(ACTIONS)}; cameras are {", ".join(CAMERAS)}')
+            beats.append({'do': 'say', 'who': found[1].lower(), 'text': found[3].strip(), 'mood': next((hint for hint in hints if hint in MOODS), ''), 'action': next((hint for hint in hints if hint in ACTIONS), ''), 'camera': next((hint for hint in hints if hint.split()[0] in CAMERAS), '')})
+        except Wrong as wrong:
+            raise Wrong(f'Line {number}: {wrong}')
+    if not any(beat['do'] == 'say' for scene in scenes for beat in scene['beats']):
+        raise Wrong('Nobody says anything')
+    return cast, scenes
+
+
+def directed(said, cast):
+    low = said.lower()
+    words = low.split()
+    if words[0] == 'pause':
+        return {'do': 'pause', 'for': min(3.0, float(words[1]) if len(words) > 1 else 0.6)}
+    if words[0] in SOUNDS or words[0] == 'silence':
+        return {'do': 'sound', 'name': words[0]}
+    if words[0] == 'show':
+        return {'do': 'show', 'file': said.split(None, 1)[1].strip()}
+    if words[0] in CAMERAS:
+        who = [word for word in words[1:] if word in cast]
+        return {'do': 'camera', 'kind': words[0], 'who': who}
+    if words[0] == 'prop' and len(words) > 1:
+        return {'do': 'prop', 'emoji': said.split()[1], 'at': next((word for word in words if word in {'left', 'right', 'middle', 'back'}), 'back')}
+    if words[0] in cast and len(words) > 1:
+        who, what = words[0], ' '.join(words[1:])
+        if words[1] in {'enters', 'leaves'}:
+            return {'do': words[1], 'who': who, 'side': next((word for word in words if word in {'left', 'right'}), '')}
+        if words[1] == 'holds':
+            return {'do': 'holds', 'who': who, 'emoji': said.split(None, 2)[2].strip() if len(words) > 2 else ''}
+        mood = next((mood for mood in MOODS if mood in words[1:]), '')
+        action = next((action for action in ACTIONS if action in words[1:]), '')
+        if mood or action:
+            return {'do': 'acts', 'who': who, 'mood': mood, 'action': action, 'what': what}
+    raise Wrong(f'[{said}]: there are [NAME enters left], [NAME leaves right], [NAME holds 📄], [NAME {"/".join(ACTIONS[:4])}…], [NAME shocked], [close NAME], [prop 🗼 left], [show FILE.png], [pause 0.6], [boom], [silence]')
+
+
+def directing(text, language, files):
+    cast, scenes = written(text)
+    emoji = re.compile('[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+')
+    now, sound, words, events, shots, stages, cues = 0.0, [], [], [], [], [], []
+    turn = 0
+    for scene in scenes:
+        began, sat = now, []
+        for beat in scene['beats']:
+            for who in [beat.get('who')] if isinstance(beat.get('who'), str) else beat.get('who') or []:
+                if who in cast and who not in sat:
+                    sat.append(who)
+        names = [*scene['who'], *(who for who in sat if who not in scene['who'])]
+        late = {beat['who'] for beat in scene['beats'] if beat['do'] == 'enters'}
+        stage = {'set': scene['set'], 'time': scene['time'], 'sign': scene['sign'], 'from': now, 'cast': names, 'late': sorted(late), 'props': []}
+        stages.append(stage)
+        wanted, last = None, None
+        for place, beat in enumerate(scene['beats']):
+            kind = beat['do']
+            if kind == 'pause':
+                now += beat['for']
+            elif kind == 'sound':
+                cues.append({'name': 'hush' if beat['name'] == 'silence' else beat['name'], 'at': round(now, 3), 'volume': 1})
+                now += 0.12 if beat['name'] != 'silence' else 0
+            elif kind == 'camera':
+                wanted = beat
+            elif kind == 'prop':
+                stage['props'].append({'emoji': beat['emoji'], 'at': beat['at'], 'from': now})
+            elif kind == 'show':
+                if beat['file'] not in files:
+                    raise Wrong(f'[show {beat["file"]}]: there is no such file')
+                events.append({'do': 'show', 'file': beat['file'], 'at': now, 'to': now + 2.2})
+                cues.append({'name': 'pop', 'at': round(now, 3), 'volume': 0.7})
+                if not any(later['do'] == 'say' for later in scene['beats'][place + 1:place + 2]):
+                    now += 1.6
+            elif kind in {'enters', 'leaves'}:
+                events.append({**beat, 'at': now, 'to': now + 0.75})
+                cues.append({'name': 'whoosh', 'at': round(now + 0.2, 3), 'volume': 0.35})
+                shots.append({'kind': 'wide', 'who': [], 'from': now})
+                now += 0.8
+            elif kind == 'holds':
+                events.append({**beat, 'at': now})
+            elif kind == 'acts':
+                events.append({**beat, 'at': now, 'to': now + (1.1 if beat['action'] else 0.8)})
+                shots.append({'kind': 'medium' if beat['action'] else 'close', 'who': [beat['who']], 'from': now})
+                if beat['action'] in {'falls', 'explodes'}:
+                    cues.append({'name': 'boom', 'at': round(now + 0.35, 3), 'volume': 0.9})
+                now += 1.0 if beat['action'] else 0.7
+            else:
+                who = beat['who']
+                one = cast.get(who, {'voice': 'british', 'height': 0})
+                spoken = re.sub(r'\s+', ' ', emoji.sub(' ', beat['text'])).strip()
+                voiced, timed = speech.spoken([spoken], one['voice'], language, gap=0.05, lift=one['height'])
+                start = int(now * RATE)
+                sound.append((start, voiced))
+                lasts = len(voiced) / RATE
+                words += [{**word, 'from': round(now + word['from'], 3), 'to': round(now + word['to'], 3), 'who': who, 'line': len(events)} for word in timed]
+                events.append({'do': 'say', 'who': who, 'at': now, 'to': now + lasts, 'mood': beat['mood'], 'action': beat['action']})
+                others = [name for name in names if name != who]
+                if beat['camera']:
+                    chosen = [{'kind': beat['camera'].split()[0], 'who': [who, *others[:1]]}]
+                elif wanted:
+                    chosen = [{'kind': wanted['kind'], 'who': wanted['who'] or [who, *others[:1]]}]
+                elif who == 'narrator':
+                    chosen = [{'kind': 'wide', 'who': []}]
+                elif place == 0 or now == began:
+                    chosen = [{'kind': 'wide' if len(names) != 1 else 'medium', 'who': [who]}]
+                else:
+                    turn += 1
+                    ways = ['close', 'over', 'close', 'medium', 'low'] if others else ['close', 'medium', 'low']
+                    chosen = [{'kind': ways[turn % len(ways)] if who != last else ('medium' if turn % 2 else 'close'), 'who': [who, *others[:1]]}]
+                shots.append({**chosen[0], 'from': now})
+                if lasts > 2.1 and not wanted and not beat['camera'] and who != 'narrator':
+                    breaks = [word['to'] for word in timed if re.search(r'[.,!?…:;]$', word['text']) and 0.7 < word['to'] < lasts - 0.6]
+                    cuts = breaks[:3] or [timed[len(timed) // 2]['from']]
+                    for n, cut in enumerate(cuts):
+                        react = others and n % 2 == 0 and lasts > 2.6 and len(cuts) > 1
+                        shots.append({'kind': 'close', 'who': [others[(turn + n) % len(others)] if react else who], 'from': now + cut} if react or shots[-1]['kind'] != 'close' else {'kind': 'medium', 'who': [who, *others[:1]], 'from': now + cut})
+                for word in words[-len(timed):]:
+                    letters = re.sub(r'[^\w]', '', word['text'])
+                    if len(letters) > 2 and letters.isupper() and not letters.isdigit():
+                        cues.append({'name': 'boom', 'at': word['from'], 'volume': 0.75})
+                wanted, last = None, who
+                now += lasts + 0.1
+        now += 0.18
+        stage['to'] = now
+        if not any(abs(shot['from'] - began) < 0.01 for shot in shots):
+            shots.append({'kind': 'wide', 'who': [], 'from': began})
+    now += 0.35
+    stages[-1]['to'] = now
+    if now > LONGEST:
+        raise Wrong(f'It would take {now:.0f} seconds, and {LONGEST} are the most. Cut {(now - LONGEST) * 2.6:.0f} words or more')
+    track = np.zeros(int(now * RATE) + RATE)
+    for start, voiced in sound:
+        track[start:start + len(voiced)] += voiced[:len(track) - start]
+    shots.sort(key=lambda shot: shot['from'])
+    kept = []
+    for shot in shots:
+        if kept and shot['from'] - kept[-1]['from'] < 0.45:
+            kept[-1] = {**shot, 'from': kept[-1]['from']}
+        else:
+            kept.append(shot)
+    return {'cast': list(cast.values()), 'stages': stages, 'shots': kept, 'events': events, 'words': words, 'seconds': round(now, 2)}, track, cues

@@ -371,6 +371,35 @@ def film(job):
     return {'failed': False, 'said': '\n'.join(json.loads(told[-1])), 'cards': [packed(card)] if card else [], 'files': [], 'pages': 0, 'source': pathlib.Path('/tmp/film.html').read_text(), 'used': named(pathlib.Path('/tmp/film.html').read_text()), 'looks': [base64.b64encode(path.read_bytes()).decode() for path in sorted(OUT.glob('look-*.jpg'))]}
 
 
+def brainrot(job):
+    import numpy as np
+    import voice
+    kind, language = (job.get('voice') or 'robot').lower(), (job.get('language') or 'english').lower()
+    if kind not in voice.VOICES or language not in voice.LANGUAGES:
+        raise Wrong(f'voice is {", ".join(voice.VOICES)}; language is {", ".join(voice.LANGUAGES)}')
+    picture = re.compile('[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF][\uFE0F\u200D\U0001F000-\U0001FAFF\u2600-\u27BF]*')
+    title, lines, emoji = picture.sub('', job.get('title') or '').strip(), [], {}
+    for line in [title, *re.split(r'\n+|(?<=[.!?])\s+', job['text'])]:
+        found, plain_line = picture.search(line), re.sub(r'\s+', ' ', picture.sub(' ', line)).strip()
+        if re.search(r'\w', plain_line):
+            if found:
+                emoji[len(lines)] = found[0]
+            lines.append(plain_line)
+        elif found and lines:
+            emoji.setdefault(len(lines) - 1, found[0])
+    if sum(len(line.split()) for line in lines) > 140:
+        raise Wrong('140 words are the most, title included. Tell it shorter')
+    sound, words = voice.spoken(lines, kind, language)
+    seconds = round(len(sound) / 44_100 + 1.9, 2)
+    np.save('/tmp/voice.npy', sound)
+    faces = [f'{person}.png' for person in job.get('people') or [] if (WORK / f'{person}.png').is_file()]
+    story = {'words': words, 'seconds': seconds, 'title': title, 'name': job.get('name') or '', 'faces': faces, 'look': job.get('style') or 'sky', 'seed': sum(map(ord, job['text'])) % 9973, 'emoji': emoji}
+    page_text = f'<style>body{{background:#000}}canvas{{display:block}}</style><canvas width="720" height="1280"></canvas><script>window.__story = {json.dumps(story).replace("</", "<\\/")}</script><script>{(DESK / "obby.js").read_text()}</script>'
+    made = film({'do': 'film', 'text': page_text, 'seconds': seconds, 'look': [], 'swap': [], 'music': job.get('music') or 'playful', 'shape': 'tall', 'voice': '/tmp/voice.npy', 'title': ''})
+    broken = [line for line in made['said'].splitlines() if line.startswith('Error')]
+    return {**made, 'said': '\n'.join(broken) or f'{seconds:.0f} seconds', 'looks': [], 'source': ''}
+
+
 def named(text):
     return [plain(pathlib.Path(found).with_suffix('.png').name if found.endswith('.svg') else pathlib.Path(found).name) for found in re.findall(r'[\w./-]+\.(?:png|jpe?g|gif|svg|webp)', text)]
 
@@ -421,7 +450,7 @@ def main():
     for file in job.pop('inputs', []):
         (WORK / plain(file['name'])).write_bytes(base64.b64decode(file['body']))
     try:
-        answer = {'python': python, 'page': page, 'film': film}[job['do']](job)
+        answer = {'python': python, 'page': page, 'film': film, 'brainrot': brainrot}[job['do']](job)
     except Wrong as wrong:
         answer = {'failed': True, 'said': str(wrong)}
     json.dump(answer, sys.stdout)

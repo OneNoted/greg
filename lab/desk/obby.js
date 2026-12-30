@@ -25,13 +25,11 @@
   const SPEED = 12.5, LEAP = 6.2, SPRING = 3.1, ENDS = seconds - 1.7
 
   const plates = []
-  let z = -14, x = 0, y = 0, isOver = false
+  let z = -14, x = 0, y = 0
   for (let n = 0; z < SPEED * (seconds + 6); n++) {
-    const last = plates.at(-1)
     const long = n ? between(6.5, 12) : 26, wide = n % 5 === 0 ? 8 : between(3, 6.5)
     if (n) {
-      z += LEAP + (!isOver && last.to / SPEED > ENDS ? 15 : 0)
-      if (last.to / SPEED > ENDS) isOver = true
+      z += LEAP
       x = clamp(x + between(-3.4, 3.4), -6, 6)
       y += between(-1.1, 1.5)
     }
@@ -39,7 +37,12 @@
     plates.push({ n, x, y, wide, from: z, to: z + long, tall: between(1, 1.6), colour: n % 5 === 0 ? '#e8ecef' : colour, stage: n % 5 === 0 ? 1 + n / 5 : 0, lava: n % 5 !== 0 && long > 9.5 ? z + long / 2 : null, swing: random() < 0.4 ? (random() < 0.5 ? -1 : 1) : 0 })
     z += long
   }
-  const falls = plates.find(({ to }) => to / SPEED > ENDS).to / SPEED
+  const last = plates.findLast(({ from }) => from / SPEED < ENDS - 0.4)
+  last.to = Math.min(last.to, ENDS * SPEED)
+  if (last.lava > last.to - 3) last.lava = null
+  const falls = last.to / SPEED
+  for (const one of plates.slice(last.n + 1)) { const by = last.to + LEAP + 14 - plates[last.n + 1].from; one.moved = by }
+  for (const one of plates.slice(last.n + 1)) { one.from += one.moved; one.to += one.moved; if (one.lava !== null) one.lava += one.moved }
 
   const exits = plates.map((one, n) => clamp(plates[n + 1]?.x ?? one.x, one.x - one.wide / 2 + 1, one.x + one.wide / 2 - 1))
   const enters = plates.map((one, n) => n ? clamp(exits[n - 1], one.x - one.wide / 2 + 1, one.x + one.wide / 2 - 1) : 0)
@@ -49,7 +52,7 @@
     const n = plates.findLastIndex(({ from }) => from <= at)
     const one = plates[Math.max(0, n)], next = plates[n + 1]
     if (t > falls) {
-      const late = t - falls, gone = plates.find(({ to }) => to / SPEED === falls)
+      const late = t - falls, gone = last
       return { x: exits[gone.n], y: gone.y + 12.5 * late - 34 * late * late, z: at, ground: null, air: 0.5, floor: gone.y }
     }
     if (at > one.to) {
@@ -201,7 +204,7 @@
       c.fillStyle = style.cloud
       for (const [dx, dy, k] of [[-0.8, 0, 0.7], [0, 0.25, 1], [0.85, 0, 0.75]]) {
         const q = seen([one.x + dx * one.size, one.y + dy * one.size, one.z])
-        if (q[2] < 4) continue
+        if (q[2] < 26) continue
         c.beginPath()
         c.arc(...flat(q), FOCUS * one.size * 0.55 * k / q[2], 0, 7)
         c.fill()
@@ -266,7 +269,7 @@
     let size = loud ? 148 : 104
     c.font = `900 ${size}px Montserrat, Inter, sans-serif`
     const wide = c.measureText(texts.join(' ')).width
-    size *= Math.min(1, 640 / wide)
+    size *= Math.min(1, 585 / wide)
     const age = t - chunk[0].from, pop = 1 + 0.22 * Math.exp(-age * 16) * Math.cos(age * 30)
     c.save()
     c.translate(WIDE / 2, 800)
@@ -283,10 +286,11 @@
     c.restore()
     const picture = emoji[chunk[0].line]
     if (picture) {
-      const start = words.find(({ line }) => line === chunk[0].line).from, late = t - start
+      const start = words.findLast(({ line }) => line === chunk[0].line).from, late = t - start
+      if (late < 0) return
       const grow = clamp(late / 0.18, 0, 1), over = 1 + 0.35 * Math.exp(-late * 9) * Math.sin(late * 22)
       c.save()
-      c.translate(WIDE / 2, 590)
+      c.translate(WIDE / 2, 235)
       c.rotate(0.12 * Math.sin(t * 5))
       c.scale(grow * over, grow * over)
       c.font = '170px "Noto Color Emoji"'
@@ -347,10 +351,6 @@
     c.setTransform(1, 0, 0, 1, 0, 0)
     c.clearRect(0, 0, WIDE, HIGH)
     scene(t)
-    if (shake > 0.5) {
-      const copy = c.getImageData(0, 0, 1, 1)
-      void copy
-    }
     canvas.style.transform = `translate(${shake * Math.sin(t * 91)}px, ${shake * Math.cos(t * 77)}px) scale(${zoom + shake / 360})`
     if (since < 0.09) { c.fillStyle = 'rgba(255,255,255,.55)'; c.fillRect(0, 0, WIDE, HIGH) }
     captions(t)

@@ -14,10 +14,11 @@ class Event(ctypes.Structure):
     _fields_ = [('kind', ctypes.c_int), ('unique', ctypes.c_uint), ('text', ctypes.c_int), ('length', ctypes.c_int), ('audio', ctypes.c_int), ('sample', ctypes.c_int), ('user', ctypes.c_void_p), ('id', ctypes.c_char * 8)]
 
 
-def spoken(lines, voice='robot', language='english', gap=0.16):
+def spoken(lines, voice='robot', language='english', gap=0.09, lift=0):
     engine = ctypes.CDLL('libespeak-ng.so.1')
     rate = engine.espeak_Initialize(SAMPLES, 200, None, 0)
     name, speed, height = VOICES[voice]
+    height = min(99, height + lift)
     if LANGUAGES[language]:
         name = LANGUAGES[language] + ('+' + name.split('+')[1] if '+' in name else '')
     if engine.espeak_SetVoiceByName(name.encode()) != 0:
