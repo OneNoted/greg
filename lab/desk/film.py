@@ -256,7 +256,7 @@ def filmed(seconds, bpm, track, count, told):
     if all_have('pace'):
         needs = max(float(path.read_text()) * (marks[n + 1] - marks[n]) for n, path in enumerate(paces)) * 1.12
         left = until - time.time() - 8 - seconds * 1.1
-        rate = next((rate for rate in RATES if needs * rate < min(left, 50 if rate == 60 else left)), RATES[-1])
+        rate = next((rate for rate in RATES if needs * rate < min(left, 50 if rate == 60 or rate == 30 and HIGH > WIDE else left)), RATES[-1])
         (OUT / 'rate.new').write_text(str(rate))
         (OUT / 'rate.new').rename(OUT / 'rate')
         if rate < 30:

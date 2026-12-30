@@ -67,8 +67,8 @@ pub fn make_video(j: Job, given: Input) -> str needs { Store, World } fails { Br
     "The film appears below your answer: ${made.said}\nIf something in it still bothers you, correct it with swap and film it once more. Otherwise your answer is now one line of at most ten words that hands it over, like a friend does, with nothing about how it was made."
 }
 
-pub fn make_brainrot(j: Job, given: Input) -> str needs { Store, World } fails { Broken, Trouble } {
-    let made = sent_to_lab(j, "brainrot", given, "")?
+pub fn make_skit(j: Job, given: Input) -> str needs { Store, World } fails { Broken, Trouble } {
+    let made = sent_to_lab(j, if (given.style ?? "").trim().lower().starts_with("obby") { "brainrot" } else { "skit" }, given, "")?
     if made.failed { fail Trouble { why: "It didn't work: ${clipped(made.said, 1_500)}" } }
     run("DELETE FROM files WHERE message = ? AND name LIKE '${CARD}card-%$MADE'", [text(j.asked.message)])?
     for f in made.cards { kept_file(j, f, CARD)? }

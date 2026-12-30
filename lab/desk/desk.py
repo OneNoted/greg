@@ -393,11 +393,31 @@ def brainrot(job):
     seconds = round(len(sound) / 44_100 + 1.9, 2)
     np.save('/tmp/voice.npy', sound)
     faces = [f'{person}.png' for person in job.get('people') or [] if (WORK / f'{person}.png').is_file()]
-    story = {'words': words, 'seconds': seconds, 'title': title, 'name': job.get('name') or '', 'faces': faces, 'look': job.get('style') or 'sky', 'seed': sum(map(ord, job['text'])) % 9973, 'emoji': emoji}
+    story = {'words': words, 'seconds': seconds, 'title': title, 'name': job.get('name') or '', 'faces': faces, 'look': (job.get('style') or 'obby sky').split()[-1], 'seed': sum(map(ord, job['text'])) % 9973, 'emoji': emoji}
     page_text = f'<style>body{{background:#000}}canvas{{display:block}}</style><canvas width="720" height="1280"></canvas><script>window.__story = {json.dumps(story).replace("</", "<\\/")}</script><script>{(DESK / "obby.js").read_text()}</script>'
     made = film({'do': 'film', 'text': page_text, 'seconds': seconds, 'look': [], 'swap': [], 'music': job.get('music') or 'playful', 'shape': 'tall', 'voice': '/tmp/voice.npy', 'title': ''})
     broken = [line for line in made['said'].splitlines() if line.startswith('Error')]
     return {**made, 'said': '\n'.join(broken) or f'{seconds:.0f} seconds', 'looks': [], 'source': ''}
+
+
+def skit(job):
+    import numpy as np
+    import skit as theatre
+    import voice
+    language = (job.get('language') or 'english').lower()
+    if language not in voice.LANGUAGES:
+        raise Wrong(f'language is {", ".join(voice.LANGUAGES)}')
+    try:
+        play, sound, cues = theatre.directing(job['text'], language, {path.name for path in WORK.iterdir()}, job.get('people') or [])
+    except theatre.Wrong as wrong:
+        raise Wrong(str(wrong))
+    np.save('/tmp/voice.npy', sound)
+    play['booms'] = [cue['at'] for cue in cues if cue['name'] in {'boom', 'hit'}]
+    script = '\n'.join(f'cue({json.dumps(cue["name"])}, {cue["at"]}, {cue["volume"]})' for cue in cues)
+    text = '<style>body{background:#000}canvas{display:block}</style><canvas width="720" height="1280"></canvas>' + f'<script>window.__ready = new Promise(done => {{ window.__go = done }}); window.__skit = {json.dumps(play).replace("</", "<\\/")}; {script}</script><script type="module">{(DESK / "skit.js").read_text()}</script>'
+    made = film({'do': 'film', 'text': text, 'seconds': play['seconds'], 'look': job.get('look') or [], 'swap': [], 'music': job.get('music') or 'playful', 'shape': 'tall', 'voice': '/tmp/voice.npy', 'title': ''})
+    broken = [line for line in made['said'].splitlines() if line.startswith('Error')]
+    return {**made, 'said': '\n'.join(broken) or (made['said'] if job.get('look') else f'{play["seconds"]:.0f} seconds'), 'looks': made['looks'] if job.get('look') else [], 'source': ''}
 
 
 def named(text):
@@ -450,7 +470,7 @@ def main():
     for file in job.pop('inputs', []):
         (WORK / plain(file['name'])).write_bytes(base64.b64decode(file['body']))
     try:
-        answer = {'python': python, 'page': page, 'film': film, 'brainrot': brainrot}[job['do']](job)
+        answer = {'python': python, 'page': page, 'film': film, 'brainrot': brainrot, 'skit': skit}[job['do']](job)
     except Wrong as wrong:
         answer = {'failed': True, 'said': str(wrong)}
     json.dump(answer, sys.stdout)

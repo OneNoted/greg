@@ -12,7 +12,7 @@ priv const OUTLINED_STEPS: u64 = 400
 priv const OUTLINED_ANSWER: u64 = 200
 
 priv fn may_be_kept(j: Job, name: str, given: Input) -> bool {
-    if !(name is "find_person" | "stats" | "season" | "captures" | "territory" | "wynnbuilder" | "wiki" | "react" | "search_messages" | "read_messages" | "web_search" | "list_channels" | "show_page" | "run_code" | "make_video" | "make_brainrot") { return false }
+    if !(name is "find_person" | "stats" | "season" | "captures" | "territory" | "wynnbuilder" | "wiki" | "react" | "search_messages" | "read_messages" | "web_search" | "list_channels" | "show_page" | "run_code" | "make_video" | "make_skit") { return false }
     (given.server ?? "") == "" || (given.server ?? "") == j.asked.server
 }
 
@@ -23,8 +23,8 @@ pub fn keep_step(j: Job, name: str, arguments: str, given: Input, found: str, no
 }
 
 pub fn keep_source(j: Job, name: str, given: Input) needs { Store } fails { Broken } {
-    if !(name is "show_page" | "run_code" | "make_brainrot") { return }
-    run("INSERT OR REPLACE INTO shown (message, kind, source) VALUES (?, ?, ?)", [text(j.asked.message), text("${if name == "show_page" { page_kind(given) } else if name == "make_brainrot" { "brainrot, title: ${given.title ?? ""}" } else if given.kind is .Some(k) { k.clone() } else { "python" }}${if given.seconds is .Some(s) && s > 0.0 { ", seconds: $s" } else { "" }}"), text(given.text ?? "")])?
+    if !(name is "show_page" | "run_code" | "make_skit") { return }
+    run("INSERT OR REPLACE INTO shown (message, kind, source) VALUES (?, ?, ?)", [text(j.asked.message), text("${if name == "show_page" { page_kind(given) } else if name == "make_skit" { "skit" } else if given.kind is .Some(k) { k.clone() } else { "python" }}${if given.seconds is .Some(s) && s > 0.0 { ", seconds: $s" } else { "" }}"), text(given.text ?? "")])?
 }
 
 pub struct Source { pub message: str, pub kind: str, pub source: str }

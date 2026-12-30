@@ -590,9 +590,10 @@ def circle(file='circle.png', radius='r', speed='v', force='F', centre='', body=
     return {'clockwise': clockwise}
 
 
-def _follow(flow, start, sense, box, sinks, step=0.035, most=2600):
+def _follow(flow, start, sense, box, sinks, most=6000):
     path, at = [start], np.array(start, float)
     for _ in range(most):
+        step = 0.035 * max(1, hypot(at[0] - 5, at[1] - 2.75) / 6)
         half = at + 0.5 * step * sense * _unit(flow(*at))
         at = at + step * sense * _unit(flow(*half))
         path.append(tuple(at))
@@ -608,7 +609,16 @@ def _unit(v):
 
 
 def _with_arrows(board, path, colour, sense=1, every=2.6, width=1.4):
-    seen = [p for p in path if -0.2 < p[0] < board.wide + 0.2 and -0.2 < p[1] < board.high + 0.2]
+    seen = []
+    for p in [*path, None]:
+        if p and -0.2 < p[0] < board.wide + 0.2 and -0.2 < p[1] < board.high + 0.2:
+            seen.append(p)
+        elif seen:
+            _with_heads(board, seen, colour, sense, every, width)
+            seen = []
+
+
+def _with_heads(board, seen, colour, sense, every, width):
     if len(seen) < 12:
         return
     board.line(*seen, colour=colour, width=width)
@@ -639,13 +649,18 @@ def field(file='field.png', charges=((3.4, 2.75, 1), (6.6, 2.75, -1)), kind='ele
     sense = 1 if plus >= minus else -1
     starts, most = [c for c in charges if c[2] * sense > 0], max(abs(q) for *_, q in charges)
     ends = [(x, y) for x, y, q in charges if q * sense < 0]
-    for x, y, q in starts:
-        count = max(4, round(lines * abs(q) / most))
-        others = [(cx, cy) for cx, cy, _ in charges if (cx, cy) != (x, y)]
-        shift = atan2(others[0][1] - y, others[0][0] - x) if others else 0
-        for n in range(count):
-            turn = shift + 2 * pi * (n + 0.5) / count
-            _with_arrows(board, _follow(flow, (x + 0.3 * cos(turn), y + 0.3 * sin(turn)), sense, (-6, 16, -6, 12), ends), RED if kind == 'electric' else INK, sense)
+    colour, big = RED if kind == 'electric' else INK, [(x, y) for x, y, _ in starts]
+    for ours, against, way in ([c for c in charges if c[2] * sense < 0], big, -sense), (starts, ends, sense):
+        for x, y, q in ours:
+            count = max(4, round(lines * abs(q) / most))
+            others = [(cx, cy) for cx, cy, _ in charges if (cx, cy) != (x, y)]
+            shift = atan2(others[0][1] - y, others[0][0] - x) if others else 0
+            for n in range(count):
+                turn = shift + 2 * pi * (n + 0.5) / count
+                path = _follow(flow, (x + 0.3 * cos(turn), y + 0.3 * sin(turn)), way, (-400, 410, -400, 405), against)
+                if way == sense and any(hypot(path[-1][0] - cx, path[-1][1] - cy) < 0.25 for cx, cy in against):
+                    continue
+                _with_arrows(board, path, colour, way)
     if potentials:
         gx, gy = np.meshgrid(np.linspace(0, 10, 400), np.linspace(0, 5.5, 220))
         v = sum(q / np.maximum(np.hypot(gx - x, gy - y), 0.05) for x, y, q in charges)

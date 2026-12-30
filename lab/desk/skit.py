@@ -13,10 +13,9 @@ SOUNDS = {'boom': 0, 'hit': 0, 'ding': 0, 'glitch': 0, 'pop': 0, 'whoosh': 0, 's
 HAIR = ('short', 'long', 'curly', 'spiky', 'bun', 'bald', 'cap', 'beanie', 'crown', 'helmet', 'wizard', 'hood', 'ears', 'topper')
 CAMERAS = ('wide', 'close', 'medium', 'two', 'over', 'low', 'top', 'behind')
 COLOURS = {'red': '#c8372d', 'orange': '#e2682a', 'yellow': '#eeb62b', 'green': '#3f8f4f', 'teal': '#1f8a86', 'blue': '#2f62b5', 'navy': '#263a63', 'purple': '#7a4fc0', 'pink': '#e57aa8', 'white': '#ece9e2', 'grey': '#7d8087', 'gray': '#7d8087', 'black': '#2a2a30', 'brown': '#6b4429', 'blond': '#e3b85a', 'blonde': '#e3b85a', 'gold': '#d9a520', 'silver': '#c5cad2', 'lightblue': '#86c5e8', 'ginger': '#c2592a', 'cream': '#ead9b5'}
-SKINS = {'light': '#f0c3a0', 'pale': '#f6d9c4', 'tan': '#d79b6c', 'brown': '#9b6440', 'dark': '#6a4129', 'yellow': '#f5cd30', 'green': '#74b35a', 'grey': '#9aa0a8', 'blue': '#6fa8dc'}
+SKINS = {'light': '#f5b588', 'pale': '#fbd2b4', 'tan': '#d79b6c', 'brown': '#9b6440', 'dark': '#6a4129', 'yellow': '#f5cd30', 'green': '#74b35a', 'grey': '#9aa0a8', 'blue': '#6fa8dc'}
 TURNS = [('robot', 0), ('deep', 0), ('squeaky', 0), ('british', 0), ('old', 0), ('robot', 22), ('deep', 14)]
-LONGEST = 48
-CHUNK = 15
+LONGEST = 42
 
 
 class Wrong(Exception):
@@ -34,8 +33,8 @@ def colour(said, known=COLOURS):
 
 def cast_of(line, number):
     found = re.match(r'(?i)cast\s+([\w.-]+)\s*:?\s*(.*)', line)
-    name, kind, height = found[1], *TURNS[number % len(TURNS)]
-    one = {'name': name, 'shirt': list(COLOURS.values())[(number * 5 + 1) % 9], 'trousers': '#2b3a5c', 'skin': SKINS['light'], 'hair': 'short', 'hairColour': '#3b2519', 'label': '', 'face': '', 'robot': False, 'size': 1.0, 'voice': kind, 'height': height}
+    name, (kind, height) = found[1], TURNS[number % len(TURNS)]
+    one = {'name': name, 'shirt': ['#e2682a', '#2f62b5', '#3f8f4f', '#7a4fc0', '#eeb62b', '#c8372d', '#1f8a86'][number % 7], 'trousers': '#2b3a5c', 'skin': SKINS['light'], 'hair': ['short', 'curly', 'spiky', 'long', 'beanie', 'bun', 'cap'][number % 7], 'hairColour': ['#3b2519', '#6b4429', '#c2592a', '#2a2a30', '#c8372d', '#e3b85a', '#263a63'][number % 7], 'label': '', 'face': '', 'robot': False, 'size': 1.0, 'voice': kind, 'height': height}
     for part in filter(None, (piece.strip() for piece in found[2].split(','))):
         key, _, value = part.partition(' ')
         key, value = key.lower(), value.strip()
@@ -87,8 +86,7 @@ def written(text):
                 sign = next((re.sub(r'(?i)^sign\s+', '', part).strip('"') for part in parts if part.lower().startswith('sign ')), '')
                 scenes.append({'set': place, 'time': next((part.lower() for part in parts if part.lower() in TIMES), 'day'), 'sign': sign[:22], 'who': [name.lower() for part in parts if part.lower().startswith('with ') for name in re.split(r'\s+and\s+|\s+', part[5:]) if name.lower() != 'and'], 'beats': []})
                 for name in scenes[-1]['who']:
-                    if name not in cast:
-                        raise Wrong(f'“{name}” is not in the cast')
+                    cast.setdefault(name, cast_of(f'cast {name}', len(cast)))
                 continue
             if not scenes:
                 scenes.append({'set': 'void', 'time': 'day', 'sign': '', 'who': [], 'beats': []})
@@ -97,8 +95,10 @@ def written(text):
                 beats += [directed(part.strip(), cast) for part in line.strip('[]').split(';') if part.strip()]
                 continue
             found = re.match(r'([\w.-]+)\s*(?:\(([^)]*)\))?\s*:\s*(.+)', line)
-            if not found or found[1].lower() not in cast and found[1].lower() != 'narrator':
-                raise Wrong(f'“{line[:50]}” is neither CAST, SCENE, [direction] nor NAME (mood): words. The cast is {", ".join(cast) or "empty"}')
+            if not found:
+                raise Wrong(f'“{line[:50]}” is neither SCENE, CAST, [direction] nor NAME (mood): words. A name is one word')
+            if found[1].lower() not in cast and found[1].lower() != 'narrator':
+                cast[found[1].lower()] = cast_of(f'cast {found[1]}: {"robot" if found[1].lower() in {"greg", "bot", "robot", "clanker"} else ""}', len(cast))
             hints = [hint.strip().lower() for hint in (found[2] or '').split(',') if hint.strip()]
             for hint in hints:
                 if hint not in MOODS and hint not in ACTIONS and hint.split()[0] not in CAMERAS:
@@ -138,8 +138,17 @@ def directed(said, cast):
     raise Wrong(f'[{said}]: there are [NAME enters left], [NAME leaves right], [NAME holds 📄], [NAME {"/".join(ACTIONS[:4])}…], [NAME shocked], [close NAME], [prop 🗼 left], [show FILE.png], [pause 0.6], [boom], [silence]')
 
 
-def directing(text, language, files):
-    cast, scenes = written(text)
+def directing(text, language, files, people=()):
+    names = {name.lower() for name in re.findall(r'^\s*([\w.-]+)\s*(?:\([^)]*\))?\s*:', text, re.M)}
+    text = re.sub(r'(?m)^\s*\[([\w.-]+)(?= )', lambda found: found[0] if found[1].lower() not in names else found[0].lower(), text)
+    ahead = [f'CAST {name}' for name in dict.fromkeys(found.lower() for found in re.findall(r'^\s*([\w.-]+)\s*(?:\([^)]*\))?\s*:', text, re.M)) if name not in {'narrator', 'scene', 'cast', 'greg', 'bot', 'robot', 'clanker'} and not re.search(rf'(?im)^\s*cast\s+{re.escape(name)}\b', text)]
+    cast, scenes = written('\n'.join([*(line for line in text.split('\n') if re.match(r'(?i)\s*cast\s', line)), *ahead, *('// ' if re.match(r'(?i)\s*cast\s', line) else line for line in text.split('\n'))]))
+    free = [one for one in cast.values() if not one['face'] and not one['robot']]
+    for one, person in zip(free, people):
+        one['face'] = f'{person}.png'
+    for one in cast.values():
+        if one['face'] and one['face'] not in files:
+            one['face'] = ''
     emoji = re.compile('[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+')
     now, sound, words, events, shots, stages, cues = 0.0, [], [], [], [], [], []
     turn = 0
@@ -180,11 +189,11 @@ def directing(text, language, files):
             elif kind == 'holds':
                 events.append({**beat, 'at': now})
             elif kind == 'acts':
-                events.append({**beat, 'at': now, 'to': now + (1.1 if beat['action'] else 0.8)})
+                events.append({**beat, 'at': now, 'to': now + (1.5 if beat['action'] == 'explodes' else 1.1 if beat['action'] else 0.8)})
                 shots.append({'kind': 'medium' if beat['action'] else 'close', 'who': [beat['who']], 'from': now})
                 if beat['action'] in {'falls', 'explodes'}:
                     cues.append({'name': 'boom', 'at': round(now + 0.35, 3), 'volume': 0.9})
-                now += 1.0 if beat['action'] else 0.7
+                now += 1.5 if beat['action'] == 'explodes' else 1.0 if beat['action'] else 0.7
             else:
                 who = beat['who']
                 one = cast.get(who, {'voice': 'british', 'height': 0})

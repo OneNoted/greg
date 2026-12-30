@@ -766,20 +766,24 @@ test('he shows a page as pictures and a PDF, and calculates', async () => {
   assert.match(JSON.stringify(town.asked.at(-1).messages), /show_page showed everybody this page: So \$.*?2nt/)
 }, 20_000)
 
-test('he makes a brainrot video in one go', async () => {
+test('he makes a skit in one go, or a story over an obby', async () => {
   const jobs = []
   town.work = job => {
     jobs.push(job)
-    return jobs.length === 1 ? { ms: 900, failed: true, said: '140 words are the most, title included. Tell it shorter' } : { ms: 90_000, said: '25 seconds', cards: [{ name: 'card-1.mp4', body: btoa('film') }] }
+    return jobs.length === 1 ? { ms: 900, failed: true, said: 'Line 2: (furious): moods are neutral, happy' } : { ms: 90_000, said: '19 seconds', cards: [{ name: 'card-1.mp4', body: btoa('film') }] }
   }
-  const story = { title: 'I joined a guild for ONE raid', text: 'It was NOT one raid. 💀', name: 'Ada', people: [ADA, 'nobody'], voice: 'Deep', language: 'german', style: 'lava' }
-  town.script.push([['make_brainrot', { ...story, text: 'much too long' }]], [['make_brainrot', story]], 'cinema.')
-  town.ask(ADA, 'make a brainrot video about me')
+  const text = 'SCENE bunker, night\nada (angry): Draw it.\ngreg: No.'
+  town.script.push([['make_skit', { text: 'SCENE bunker\nada (furious): Draw it.' }]], [['make_skit', { text, people: [ADA, 'nobody'], language: 'German' }]], 'cinema.')
+  town.ask(ADA, 'make a skit about me')
   const post = await town.until(() => town.posts().find(({ components }) => components), 'a video')
   assert.deepEqual(post.components.map(({ content, items }) => content ?? items[0].media.url), ['cinema.', 'attachment://greg-card-1.mp4'])
-  const { do: what, title, text, name, people, voice, language, style, inputs } = jobs[1]
-  assert.deepEqual([what, title, text, name, people, voice, language, style, inputs.map(({ name: file }) => file)], ['brainrot', story.title, story.text, 'Ada', [ADA], 'deep', 'german', 'lava', [`${ADA}.png`]])
-  assert.match(seen(), /It didn't work: 140 words are the most/)
+  const { do: what, text: played, people, language, inputs } = jobs[1]
+  assert.deepEqual([what, played, people, language, inputs.map(({ name }) => name)], ['skit', text, [ADA], 'german', [`${ADA}.png`]])
+  assert.match(seen(), /It didn't work: Line 2: \(furious\)/)
+  town.script.push([['make_skit', { style: 'obby lava', title: 'ONE raid', text: 'It was not one raid.' }]], 'art.')
+  town.ask(ADA, 'and one on an obby')
+  await town.until(() => jobs.length === 3, 'a story')
+  assert.deepEqual([jobs[2].do, jobs[2].style, jobs[2].title], ['brainrot', 'obby lava', 'ONE raid'])
 }, 20_000)
 
 test('he knows what the physics course wants on a topic', async () => {

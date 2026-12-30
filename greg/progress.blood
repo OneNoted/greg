@@ -8,7 +8,7 @@ pub struct Working { pub message: str, pub steps: Vec<Step> = [] }
 
 priv const MOST_STEPS: u64 = 6
 priv const LONGEST_THOUGHT: u64 = 200
-priv const TOOLS: [str; 11] = ["make_video", "make_brainrot", "physics_course", "show_page", "run_code", "find_person", "search_messages", "read_messages", "web_search", "draw_chart", "read_audit_log"]
+priv const TOOLS: [str; 11] = ["make_video", "make_skit", "physics_course", "show_page", "run_code", "find_person", "search_messages", "read_messages", "web_search", "draw_chart", "read_audit_log"]
 
 priv fn plain(said: str) -> str {
     let out = said.replace("\n", " ").replace("*", "").replace("`", "").replace("_", "\\_").replace("<", "").replace(">", "").trim()
@@ -59,7 +59,7 @@ pub fn told_step(s: Step) -> str {
         "web_search" => "🌐 searching the web for “${plain(given.query ?? "")}”",
         "show_page" => if given.kind == .Some("html") { if (given.seconds ?? 0.0) > 0.0 { "🎬 filming it" } else { "🎨 designing it" } } else { "📄 writing it up and having it checked" },
         "make_video" => if given.look.is_empty() { "🎬 filming it" } else if given.swap.is_empty() { "✏️ drawing the first pictures of a film" } else { "✏️ working on the pictures" },
-        "make_brainrot" => "🧠 rotting some brains",
+        "make_skit" => "🎭 rehearsing a skit",
         "run_code" => if given.kind == .Some("lean") { "🧮 checking the proof in Lean" } else if (given.show ?? []).any({ file => file.ends_with(".mp4") || file.ends_with(".gif") }) { "🎬 making the video" } else { "🧮 working it out in Python" },
         "draw_chart" => "🖌️ drawing it",
         "attach_file" => "📝 writing it up",
