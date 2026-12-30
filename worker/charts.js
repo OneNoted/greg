@@ -5,16 +5,15 @@ let wasm
 let picture
 
 export const draw = spec => {
-  wasm ??= start()
   const input = encoder.encode(spec)
-  const at = wasm.blood_alloc(input.length + 1, 16) >>> 0
-  new Uint8Array(wasm.memory.buffer).set(input, at)
-  picture = undefined
-  try { wasm.charts_draw(at, input.length) } catch (error) {
-    wasm = undefined
-    throw error
-  }
-  wasm.blood_free(at, input.length + 1)
+  const ours = wasm ?? start()
+  wasm = picture = undefined
+  const at = ours.blood_alloc(input.length + 1, 16) >>> 0
+  if (!at) throw Error('out of memory')
+  new Uint8Array(ours.memory.buffer).set(input, at)
+  ours.charts_draw(at, input.length)
+  ours.blood_free(at, input.length + 1)
+  wasm = ours
   if (!picture) throw Error('nothing to draw')
   return picture
 }

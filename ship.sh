@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p .logs
 if [[ -f .env ]]; then set -a; source .env; set +a; fi
+export BLOOD_TOOLCHAIN=${BLOOD_TOOLCHAIN:-$(grep -om1 'refs/tags/v[0-9.]*' package.lock | cut -dv -f2)}
 began=$SECONDS
 
 step() {
