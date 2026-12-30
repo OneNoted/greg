@@ -142,7 +142,7 @@ export class Ask extends DurableObject {
     try {
       while (this.#isBehind && !this.#isOver) {
         this.#isBehind = false
-        this.#sending = this.#greg('show', { message, steps: this.#steps.slice(-12) }, 1)
+        this.#sending = this.#spent().then(({ cost, tokens }) => this.#greg('show', { message, steps: this.#steps.slice(-12), cost, tokens: Object.values(tokens).reduce((all, one) => all + one, 0) }, 1))
         await this.#sending
         await pause(SHOWN_EVERY)
       }
@@ -152,6 +152,13 @@ export class Ask extends DurableObject {
   async #quiet() {
     this.#isOver = true
     await this.#sending?.catch(() => {})
+  }
+
+  async #spent() {
+    const { models, uncounted } = await this.agent.spending()
+    const sum = of => Object.values(models).reduce((all, one) => all + of(one), 0)
+    const tokens = { fresh: sum(({ usage }) => usage.input), written: sum(({ usage }) => usage.cache_write), cached: sum(({ usage }) => usage.cache_read), output: sum(({ usage }) => usage.output) }
+    return { cost: Math.ceil(sum(({ cost }) => cost) / 1_000), tokens, uncounted }
   }
 
   async #said() {
@@ -205,10 +212,7 @@ export class Ask extends DurableObject {
       said = await this.#said()
     }
     await this.#quiet()
-    const { models, uncounted } = await agent.spending()
-    const sum = of => Object.values(models).reduce((all, one) => all + of(one), 0)
-    const cost = Math.ceil(sum(({ cost }) => cost) / 1_000)
-    const tokens = { fresh: sum(({ usage }) => usage.input), written: sum(({ usage }) => usage.cache_write), cached: sum(({ usage }) => usage.cache_read), output: sum(({ usage }) => usage.output) }
+    const { cost, tokens, uncounted } = await this.#spent()
     await this.#greg('finish', { message: start.message, said, cost, tokens, uncounted, why: said ? '' : 'no answer came' })
     await this.#close()
   }

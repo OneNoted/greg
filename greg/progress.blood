@@ -4,7 +4,7 @@ namespace greg
 pub struct Step { pub thought: str = "", pub name: str = "", pub arguments: str = "", pub more: u64 = 0 }
 
 @derive(std.Json)
-pub struct Working { pub message: str, pub steps: Vec<Step> = [] }
+pub struct Working { pub message: str, pub steps: Vec<Step> = [], pub cost: u64 = 0, pub tokens: u64 = 0 }
 
 priv const MOST_STEPS: u64 = 6
 priv const LONGEST_THOUGHT: u64 = 200
@@ -67,6 +67,12 @@ pub fn told_step(s: Step) -> str {
     }
 }
 
+priv fn so_far(nano: u64, tokens: u64) -> str {
+    let tenths = nano * 10 / CENT
+    let money = if tenths >= 1_000 { in_cents_short(nano) } else { "${tenths / 10}.${tenths % 10}¢" }
+    "💸 $money and ${rounded(tokens)} tokens so far"
+}
+
 priv fn draft_of(message: str) -> str needs { Store } fails { Broken } {
     let rows = Store.rows("SELECT id FROM drafts WHERE message = ?", [text(message)])?
     if rows.is_empty() { "" } else { rows[0].text(0) }
@@ -87,7 +93,9 @@ pub fn show_work(w: Working) needs { Store, World } fails { Broken } {
     }
     if lines.is_empty() { return }
     let from = lines.len().saturating_sub(MOST_STEPS)
-    let post = answer_to(w.message, "-# ${std.text.join(lines.slice(from, lines.len()), "\n-# ")}…", "${w.message}-work")
+    let shown = "-# ${std.text.join(lines.slice(from, lines.len()), "\n-# ")}…"
+    if w.tokens > 0 { shown.push("\n-# ${so_far(w.cost + number("SELECT coalesce(sum(cost), 0) FROM asks WHERE message = ?", [text(w.message)])?, w.tokens)}") }
+    let post = answer_to(w.message, shown, "${w.message}-work")
     let draft = draft_of(w.message)?
     if draft != "" {
         let _ = one(discord("PATCH", "channels/${j.at}/messages/$draft", std.json.encode(Edit { content: post.content.clone() })))

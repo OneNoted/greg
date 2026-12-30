@@ -3,13 +3,13 @@ namespace greg
 priv const MOST_SPENDERS: u64 = 8
 priv const DAYS_SHOWN: u64 = 7
 
-priv fn rounded(n: u64) -> str {
+pub fn rounded(n: u64) -> str {
     if n >= 1_000_000 { "${figure(n.to_f64() / 1_000_000.0)}M" } else if n >= 1_000 { "${figure(n.to_f64() / 1_000.0)}k" } else { "$n" }
 }
 
 priv fn share(part: u64, whole: u64) -> u64 { if whole == 0 { 0 } else { (part * 100 + whole / 2) / whole } }
 
-priv fn in_cents_short(nano: u64) -> str { "$$${nano / (100 * CENT)}.${"0".repeat(2 - "${nano / CENT % 100}".len())}${nano / CENT % 100}" }
+pub fn in_cents_short(nano: u64) -> str { "$$${nano / (100 * CENT)}.${"0".repeat(2 - "${nano / CENT % 100}".len())}${nano / CENT % 100}" }
 
 priv struct Split { kind: str, cost: u64, tokens: Tokens, asks: u64 }
 
