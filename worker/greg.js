@@ -353,7 +353,9 @@ export class Greg extends DurableObject {
 
   async #ask(url, headers, body) {
     const response = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(240_000) })
-    return { status: response.status, body: await response.text() }
+    const said = await response.text()
+    if (!response.ok) console.error('A model refused', new URL(url).host, response.status, said.slice(0, 300))
+    return { status: response.status, body: said }
   }
 
   async #judge(model, body) {
