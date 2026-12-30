@@ -73,12 +73,13 @@ priv fn made(a: Ask, d: Data) -> Made fails { Broken } {
     let is_forge = a.what == "forge"
     let b = if a.hash != "" { read_build(a.hash, d.sizes)? } else { empty_build(d, a.latest) }
     let given = put_in(mut b, a, d)?
-    let said = plain("${a.wish} ${std.text.join(a.by, " ")} ${a.archetype}")
+    let said = plainly.plain("${a.wish} ${std.text.join(a.by, " ")} ${a.archetype}")
     let without = [w.trim().lower() for w in a.without if w.trim() != ""]
-    let goal = goal_of(said, b.level)
-    let wish = Wish { slots: [], stays: [], goal: goal.clone(), rhythm: Rhythm { casts: [], lasting: [], hits: false }, on: [], without: without.clone(), has_mythics: a.mythics && !refuses(said, "mythic"), has_tomes: !refuses(said, "tome"), has_aspects: !refuses(said, "aspect"), has_crafts: is_forge }
+    let words = "${a.wish} ${std.text.join(a.by, " ")}"
+    let goal = goal_of(words, b.level)
+    let wish = Wish { slots: [], stays: [], goal: goal.clone(), rhythm: Rhythm { moments: [], guard: [], hits: false }, on: [], without: without.clone(), has_mythics: a.mythics && !plainly.refuses(said, "mythic"), has_tomes: !plainly.refuses(said, "tome"), has_aspects: !plainly.refuses(said, "aspect"), has_crafts: is_forge }
     if b.pieces[WEAPON] is .Nothing {
-        let named = class_in(plain(a.class))
+        let named = class_in(plainly.plain(a.class))
         let class: str = if named == "" { class_in(said) } else { named }
         if class == "" { class = if goal.is_poison { "shaman" } else if goal.life > 0.9 { "warrior" } else { "" } }
         if class == "" { fail Broken { why: "Say the class, or put the weapon into items" } }
@@ -99,13 +100,13 @@ priv fn made(a: Ask, d: Data) -> Made fails { Broken } {
     refuse("What stays in the build is not legal, so name those slots in slots too, or fix it first", rule_problems(whole, d.stock.sets, d.sizes))?
     if a.hash != "" && !a.slots.is_empty() && slots.len() < 8 { for g in old.worn { if slots.contains(g.slot) { without.push(g.gear.name.lower()) } } }
     let stays: Vec<u64> = if is_forge { [] } else { [g.gear.id for g in old.worn if slots.contains(g.slot)] }
-    let own = solve(d, whole, Wish { slots: slots.clone(), stays, rhythm: rhythm_of(style), on, without, ..wish.clone() }, class, if is_forge { .Some(old) } else { .None })?
+    let own = solve(d, whole, Wish { slots: slots.clone(), stays, rhythm: rhythm_of(style), goal: goal_of(words, b.level, usual_life(weapon_in(whole) ?? "", style)), on, without, ..wish.clone() }, class, if is_forge { .Some(old) } else { .None })?
     if is_forge && own.worth < own.before + WORTH_FORGING { return Made { said: "", next: "", open: [] } }
     let done = whole_of(own.build, d)
     let why = problems(done, d.stock.sets, d.books.gear, d.sizes)
     refuse("That build would not be legal, so there is no link", why)?
     let hash = write_build(done.build, d.sizes)
-    Made { said: "${if is_forge { "The same with crafted items, which have to be made and repaired" } else { "Link" }}: https://wynnbuilder.github.io/builder/#$hash\n${told_build(done, d, why, false, goal.is_poison)}", next: if is_forge || a.what == "make" || refuses(said, "craft") { "" } else { hash }, open: slots }
+    Made { said: "${if is_forge { "The same with crafted items, which have to be made and repaired" } else { "Link" }}: https://wynnbuilder.github.io/builder/#$hash\n${told_build(done, d, why, false, goal.is_poison)}", next: if is_forge || a.what == "make" || plainly.refuses(said, "craft") { "" } else { hash }, open: slots }
 }
 
 priv fn looked_at(a: Ask, d: Data) -> str fails { Broken } {

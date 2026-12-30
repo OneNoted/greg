@@ -1,0 +1,79 @@
+namespace builds
+
+// https://forums.wynncraft.com/threads/the-ultimate-build-guide.320092/
+priv const KNOWN: [(str, str); 58] = [
+    ("Absolution", "acolyte:34000"),
+    ("Abyssopelagic", "trickster:38000|acrobat:20500"),
+    ("Aftershock", "ritualist:19000"),
+    ("Alkatraz", "fallen melee:19000|fallen:35000"),
+    ("Allegiance", "paladin:41000"),
+    ("Apocalypse", "fallen:38500"),
+    ("Archangel", "acrobat:38000"),
+    ("Architect", "trickster:43500"),
+    ("Ascendancy", "paladin:25000"),
+    ("Az", "sharpshooter:21000"),
+    ("Bated Breath", "battle monk:43500"),
+    ("Bloodbath", "fallen:31000"),
+    ("Cataclysm", "acrobat:18500|trickster:9000"),
+    ("Collapse", "fallen:36000"),
+    ("Convergence", "fallen:30500|paladin:45000"),
+    ("Divzer", "boltslinger:12500|spell boltslinger:10000"),
+    ("Epoch", "boltslinger:16500"),
+    ("Eschaton", "boltslinger:33500"),
+    ("Fantasia", "acolyte:25000"),
+    ("Fatal", "arcanist:30500|riftwalker:10500"),
+    ("Flameshot Hilt", "shadestepper:39000"),
+    ("Freedom", "sharpshooter:32000"),
+    ("Gaia", "riftwalker melee:19000|riftwalker:37000"),
+    ("Grandmother", "sharpshooter:34000|spell boltslinger:35000"),
+    ("Grimtrap", "shadestepper:11000"),
+    ("Guardian", "paladin:106500"),
+    ("Hadal", "acolyte:9000"),
+    ("Halcyon", "light bender:33500"),
+    ("Hero", "fallen:35000"),
+    ("Idol", "battle monk:35000"),
+    ("Ignis", "sharpshooter:57500|boltslinger:44500"),
+    ("Immolation", "summoner:60000"),
+    ("Inferno", "trickster:39500|shadestepper:43500"),
+    ("Labyrinth", "trapper:41000"),
+    ("Lament", "light bender:20000"),
+    ("Mark of the Huntsman", "boltslinger:18500|trapper:15000"),
+    ("Monster", "light bender:59000|riftwalker:67000"),
+    ("Nirvana", "shadestepper:19500"),
+    ("Nullification", "trickster:44000|acrobat:41500"),
+    ("Oblivion", "shadestepper:18500"),
+    ("Olympic", "summoner:35000"),
+    ("Quetzalcoatl", "arcanist:28500|riftwalker:25500"),
+    ("Resonance", "acolyte:17500"),
+    ("Revolution", "sharpshooter:21000"),
+    ("Siege Vent", "spell boltslinger:22500"),
+    ("Singularity", "riftwalker:27500"),
+    ("Spring", "spell boltslinger:18500|sharpshooter:19000"),
+    ("Stratiformis", "sharpshooter:34000|boltslinger:36500"),
+    ("Sunstar", "ritualist:15000"),
+    ("The Forsaken", "fallen:29000"),
+    ("Thrundacrack", "fallen:11000"),
+    ("Toxoplasmosis", "summoner:20500"),
+    ("Trance", "riftwalker melee:29500"),
+    ("Transfiguration", "summoner:25000"),
+    ("Trikaya", "battle monk:34500"),
+    ("Vengeance", "heavy melee:23500"),
+    ("Warp", "riftwalker:58000"),
+    ("Weathered", "shadestepper:40000"),
+]
+
+priv const UNKNOWN: f64 = 28_000.0
+
+pub fn played_as(weapon: str) -> Vec<(str, f64)> {
+    let (plain, out): (str, Vec<(str, f64)>) = (weapon.replace("Masterwork ", ""), [])
+    for own in KNOWN {
+        if own.0 != plain { continue }
+        for part in own.1.split("|") { if (try part.split_once(":")) is .Ok(cut) { out.push(("${cut.before}", std.num.parse_f64(cut.after) ?? UNKNOWN)) } }
+    }
+    out
+}
+
+pub fn usual_life(weapon: str, style: Style) -> f64 {
+    for own in played_as(weapon) { if own.0 == style.name { return own.1 } }
+    style.sturdy
+}

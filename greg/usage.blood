@@ -19,7 +19,7 @@ priv fn spent_by_kind(since: u64) -> Vec<Split> needs { Store } fails { Broken }
 
 priv fn tokens_told(t: Split) -> str {
     let read = t.tokens.fresh + t.tokens.written + t.tokens.cached
-    "**${if t.kind == "web" { "Web look-ups" } else if t.kind == "exam" { "Checks of pages" } else { "Answers" }}** ${in_cents_short(t.cost)}\n${rounded(read)} tokens read: ${share(t.tokens.cached, read)}% from the cache, ${share(t.tokens.written, read)}% put into it, ${share(t.tokens.fresh, read)}% new\n${rounded(t.tokens.output)} tokens written, ${rounded(read / std.num.max(t.asks, 1))} read and ${rounded(t.tokens.output / std.num.max(t.asks, 1))} written per question"
+    "**${if t.kind == "web" { "Web look-ups" } else if t.kind == "exam" { "Checks of pages" } else if t.kind == "voice" { return "**Voices and songs** ${in_cents_short(t.cost)}" } else { "Answers" }}** ${in_cents_short(t.cost)}\n${rounded(read)} tokens read: ${share(t.tokens.cached, read)}% from the cache, ${share(t.tokens.written, read)}% put into it, ${share(t.tokens.fresh, read)}% new\n${rounded(t.tokens.output)} tokens written, ${rounded(read / std.num.max(t.asks, 1))} read and ${rounded(t.tokens.output / std.num.max(t.asks, 1))} written per question"
 }
 
 priv fn spenders(column: str, since: u64, names: Map<str, str>) -> str needs { Store } fails { Broken } {

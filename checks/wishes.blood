@@ -1,0 +1,20 @@
+namespace checks
+
+pub fn check_11() -> () fails { Failed } {
+    let numbers: Vec<(str, f64, bool)> = [
+        ("bro we do NOT need more than 10k ehp in this economy", 10_000.0, false),
+        ("no more than 10,000 ehp", 10_000.0, false),
+        ("under 12.5k effective health", 12_500.0, false),
+        ("ehp around 25k", 25_000.0, false),
+        ("at least 40k ehp", 40_000.0, true),
+        ("40k+ ehp", 40_000.0, true),
+        ("more than 30k ehp", 30_000.0, true),
+    ]
+    for (wish, life, is_least) in numbers {
+        let own = plainly.life_named(wish) ?? fail Failed { why: "“$wish” names no health" }
+        if (own.life - life).abs() > 1.0 || own.is_least != is_least { fail Failed { why: "“$wish” was read as ${own.life}, ${if own.is_least { "at least" } else { "at most" }}" } }
+    }
+    for wish in ["high damage", "level 105, 20k dps", "3 mythics"] { if plainly.life_named(wish) is .Some(_) { fail Failed { why: "“$wish” names no health, but one was read" } } }
+    for wish in ["cata is meant to be a class cannon man", "glass cannon, war dps", "not tanky please", "sacrifice everything for damage"] { if !plainly.is_frail(plainly.plain(wish)) { fail Failed { why: "“$wish” wants a glass cannon" } } }
+    for wish in ["tanky", "as much hp as possible", "high damage", "at least 40k ehp"] { if plainly.is_frail(plainly.plain(wish)) { fail Failed { why: "“$wish” is no glass cannon" } } }
+}

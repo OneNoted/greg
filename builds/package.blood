@@ -1,5 +1,6 @@
 Package {
     name: "builds"
     caps: []
+    deps: [Dep { name: "plainly" }]
     ffi: Ffi { symbols: ["builds_*", "js_*"], common: Link { ld_flags: ["--allow-undefined"] } }
 }

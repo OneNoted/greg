@@ -1,0 +1,55 @@
+namespace plainly
+
+pub const HEALTH_COUNTS: f64 = 1.6
+
+pub fn plain(said: str) -> str {
+    let out = " ${said.lower()} "
+    for mark in [",", ".", ";", ":", "!", "?", "/", "(", ")", "-", "+", "\"", "\n"] { out = out.replace("$mark", " ") }
+    out
+}
+
+pub fn says(said: str, words: [str]) -> bool { words.any({ w => " $said".contains(" $w") }) }
+
+priv const NEGATORS: [str; 10] = ["no", "not", "non", "without", "avoid", "isn't", "don't", "never", "less", "hates"]
+priv const FILLERS: [str; 9] = ["a", "an", "any", "the", "too", "very", "want", "be", "being"]
+
+pub fn refuses(said: str, word: str) -> bool {
+    let at = " $said".find(" $word") catch { NotFound => return false }
+    let before = ["$w" for w in " $said"[..at].split_whitespace()]
+    let last = before.len()
+    last > 0 && (NEGATORS[..].any({ n => n == before[last - 1] }) || last > 1 && FILLERS[..].any({ f => f == before[last - 1] }) && NEGATORS[..].any({ n => n == before[last - 2] }))
+}
+
+pub fn wants(said: str, words: [str]) -> bool { words.any({ w => says(said, ["$w"][..]) && !refuses(said, "$w") }) }
+
+priv const AT_MOST: [str; 9] = ["under", "below", "most", "max", "maximum", "than", "only", "just", "about"]
+priv const AT_LEAST: [str; 6] = ["least", "min", "minimum", "over", "above", "atleast"]
+
+@derive(Copy)
+pub struct Bar { pub life: f64, pub is_least: bool }
+
+priv fn amount_in(word: str) -> f64 {
+    let bare = word.replace(",", "").replace("+", "").replace("ehp", "").replace("hp", "")
+    let number = std.num.parse_f64(bare.trim_matches("k~<>=")) ?? return 0.0
+    number * (if bare.ends_with("k") { 1_000.0 } else { 1.0 })
+}
+
+pub fn life_named(said: str) -> Option<Bar> {
+    let words = ["$w" for w in said.lower().replace("effective health", "ehp").replace("effective hp", "ehp").split_whitespace()]
+    for n in 0..words.len() {
+        let value = amount_in(words[n])
+        if value < 1_000.0 { continue }
+        let near = words.slice(n, std.num.min(n + 3, words.len()))
+        let before = words.slice(n.saturating_sub(4), n)
+        let is_ehp = near.any({ w => w.contains("ehp") }) || before.any({ w => w.contains("ehp") })
+        if !is_ehp && !near.any({ w => w.contains("hp") || w.contains("health") }) && !before.any({ w => w == "hp" || w == "health" }) { continue }
+        let is_less = before.any({ w => NEGATORS[..].any({ no => no == w }) }) || before.any({ w => AT_MOST[..].any({ m => m == w }) && !(w == "than" && before.contains("more")) })
+        return .Some(Bar { life: value * (if is_ehp { 1.0 } else { HEALTH_COUNTS }), is_least: !is_less && (words[n].ends_with("+") || before.contains("more") || before.any({ w => AT_LEAST[..].any({ m => m == w }) })) })
+    }
+    .None
+}
+
+priv const FRAIL: [str; 13] = ["glass", "cannon", "one shot", "oneshot", "sacrific", "everything for", "all in ", "squishy", "tanky enough", "too tanky", "full damage", "pure damage", "only damage"]
+pub const TOUGH: [str; 9] = ["tank", "surviv", "ehp", "health", "hp", "defen", "durable", "sturdy", "don't die"]
+
+pub fn is_frail(said: str) -> bool { says(said, FRAIL[..]) || TOUGH[..].any({ w => refuses(said, w) }) }

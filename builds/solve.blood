@@ -205,8 +205,8 @@ priv fn kit_for(f: Field, mut kits: Kits, bits: u64) -> u64 {
     if kits.known.get_cloned(bits) is .Some(at) { return at }
     let order = f.order.clone()
     for n in 0..f.nodes.len() { if f.nodes[n].is_major && f.majors.find_index({ m => m == f.nodes[n].display_name }) is .Some(at) && bits >> at & 1 == 1 { order.push(n) } }
-    let kit = kit_of(f.nodes, order, f.names)
-    kit.spells.retain({ s => s.id == 0 && f.rhythm.hits || f.rhythm.lasting.contains(s.id) || f.rhythm.casts.any({ c => c.0 == s.id }) })
+    let kit = cycle_kit(f.nodes, order, f.names, f.rhythm)
+    kit.spells.retain({ s => casts(f.rhythm, s.id) })
     kits.all.push(kit)
     kits.known.insert(bits, kits.all.len() - 1)
     kits.all.len() - 1

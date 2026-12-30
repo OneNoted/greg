@@ -15,6 +15,7 @@ pub fn main() -> u8 {
         failed += told("memories and talks are found by words, and only where the reader may look", try check_8())
         failed += told("settings change while it runs, within bounds", try check_9())
         failed += told("whoever sees an answer may ask again at once", try check_10())
+        failed += told("a wish about health means what it says", try check_11())
         if failed == 0 { 0 } else { 1 }
     }
 }

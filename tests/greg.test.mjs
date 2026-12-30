@@ -786,6 +786,54 @@ test('he makes a skit in one go, or a story over an obby', async () => {
   assert.deepEqual([jobs[2].do, jobs[2].style, jobs[2].title], ['brainrot', 'obby lava', 'ONE raid'])
 }, 20_000)
 
+test('a skit gets real voices or a song, and the robot voice when there are none', async () => {
+  const [jobs, asked] = [[], []]
+  let needs
+  town.work = job => {
+    jobs.push(job)
+    return job.voices && !job.sound ? { ms: 400, said: '', needs } : { ms: 80_000, said: '19 seconds', cards: [{ name: 'card-1.mp4', body: btoa('film') }] }
+  }
+  const alignment = { characters: ['N', 'o'], character_start_times_seconds: [0, 0.1], character_end_times_seconds: [0.1, 0.2] }
+  town.voice = (path, body, key) => {
+    asked.push({ path, body, key })
+    if (path.endsWith('/with-timestamps')) return Response.json({ audio_base64: btoa('talk'), alignment, voice_segments: [{ dialogue_input_index: 0 }] })
+    const parts = ['--edge', 'Content-Type: application/json', '', JSON.stringify({ words_timestamps: [{ word: 'No', start_ms: 300, end_ms: 500 }] }), '--edge', 'Content-Type: audio/mpeg', '', 'tune', '--edge--', '']
+    return new Response(parts.join('\r\n'), { headers: { 'content-type': 'multipart/mixed; boundary=edge' } })
+  }
+  const act = async (args, answer) => {
+    const before = town.posts().length
+    town.script.push([['make_skit', { text: 'SCENE bunker\nada: No.', ...args }]], answer)
+    town.ask(ADA, 'make a skit')
+    await answered(before)
+  }
+  needs = { lines: [{ text: '[furious] No.', voice: 'kid' }, { text: 'Yes.', voice: 'somebody real' }], song: '', language: 'german' }
+  await act({}, 'spoken.')
+  const [{ path, body, key }] = asked
+  assert.deepEqual([path, key, body.model_id, body.language_code], ['/v1/text-to-dialogue/with-timestamps', 'voice-secret', 'eleven_v4', 'de'])
+  assert.deepEqual(body.inputs, [{ text: '[furious] No.', voice_id: 'BRruTxiLM2nszrcCIpz1' }, { text: 'Yes.', voice_id: 'TX3LPaxmHKxFdv7VOQHJ' }])
+  assert.deepEqual([jobs.length, jobs[1].sound.audio, jobs[1].sound.alignment, jobs[1].voices.includes('grandma')], [2, btoa('talk'), alignment, true])
+  needs = { lines: [{ text: 'No, no, no', voice: '' }], song: 'fast show tune', language: 'english' }
+  await act({ song: 'fast show tune' }, 'sung.')
+  assert.equal(asked[1].path, '/v1/music/detailed')
+  assert.match(asked[1].body.composition_plan.chunks[0].text, /^\[Verse\]\nNo, no, no$/)
+  assert.deepEqual([jobs[2].song, jobs[3].sound], ['fast show tune', { audio: btoa('tune'), words: [{ word: 'No', start_ms: 300, end_ms: 500 }] }])
+  assert.match((await town.press(OWNER, 'g:usage')).text, /Voices and songs\*\* \$0\.02/)
+  town.voice = () => new Response('quota_exceeded', { status: 401 })
+  await act({}, 'beep.')
+  assert.deepEqual([jobs.length, jobs[5].voices, jobs[5].sound], [6, undefined, undefined])
+  assert.ok(!JSON.stringify([town.asked, jobs, town.posts()]).includes('voice-secret'))
+}, 20_000)
+
+test('three builds are the most for one request', async () => {
+  const solve = [['wynnbuilder', { what: 'solve', class: 'assassin', wish: 'high damage' }]]
+  town.script.push(solve, solve, solve, 'that one.')
+  town.ask(ADA, 'build me something')
+  await answered(0)
+  const told = JSON.stringify(town.asked.at(-1).messages)
+  assert.equal(told.split('Answer now with the best of them').length, 2)
+  assert.match(told, /That was build number 3 for one request/)
+})
+
 test('he knows what the physics course wants on a topic', async () => {
   const ask = async topic => {
     const before = town.posts().length

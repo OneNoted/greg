@@ -336,7 +336,7 @@ def make(playwright, job, serve, told):
     track = None
     if job.get('voice') or mood in tune.MOODS or own or any(one['name'] not in tune.SILENT for one in cues):
         track = OUT / 'track.wav'
-        tune.compose(seconds, mood, cues, track, own, voice=np.load(job['voice']) if job.get('voice') else None)
+        tune.compose(seconds, mood, cues, track, own, voice=np.load(job['voice']) if job.get('voice') else None, front=mood == 'song.mp3')
     film, rate = filmed(seconds, bpm, track, count, told)
     still = subprocess.run(['ffmpeg', '-hide_banner', '-i', str(film), '-vf', 'fps=15,scale=640:-2,freezedetect=n=0.0004:d=0.6', '-an', '-f', 'null', '-'], capture_output=True, text=True).stderr
     starts, ends = re.findall(r'freeze_start: ([\d.]+)', still), re.findall(r'freeze_end: ([\d.]+)', still)

@@ -69,9 +69,21 @@ pub struct Blow { pub mult: [f64; 6], pub boost: [f64; 6], pub count: f64, pub i
 
 pub struct Spell { pub id: u64, pub name: str, pub shown: str, pub cost: Option<f64>, pub gain: f64, pub blows: Vec<Blow>, pub heal: f64 }
 
+pub fn Spell.is_steady(s: Spell) -> bool { s.shown.contains("DPS") || s.shown.contains("Second") }
+
 pub struct Follow { pub from: Vec<(u64, f64)>, pub to: u64, pub most: f64, pub extra: f64, pub is_positive: bool }
 
 pub struct Kit { pub spells: Vec<Spell>, pub marks: Vec<(u64, f64)>, pub follows: Vec<Follow>, pub guard: f64, pub blood: f64, pub mana: f64 }
+
+pub enum Switched { Off, All, Some(Vec<(str, f64)>) }
+
+priv fn share_of(on: Switched, name: str) -> Option<f64> {
+    match on {
+        .Off => .None,
+        .All => .Some(1.0),
+        .Some(list) => { for own in list { if own.0 == name { return .Some(own.1) } }; .None },
+    }
+}
 
 priv struct Bundle { id: u64, props: Map<str, f64>, effects: Vec<(u64, u64)> }
 
@@ -150,12 +162,13 @@ priv fn scaled(e: Effect, w: Works) -> f64 {
 
 priv fn follows(e: Effect) -> bool { e.inputs.any({ i => i.kind == "stat" }) }
 
-priv fn spread(mut w: Works, nodes: Vec<Node>, kind: str, names: Map<str, u64>, is_charged: bool) {
+priv fn spread(mut w: Works, nodes: Vec<Node>, kind: str, names: Map<str, u64>, on: Switched) {
     for b in 0..w.bundles.len() { for n in 0..w.bundles[b].effects.len() {
         let at = w.bundles[b].effects[n]
         let e: view Effect = nodes[at.0].effects[at.1]
-        if e.kind == "raw_stat" && (is_charged || !e.toggle.is_str() && (e.toggle.as_bool() ?? false) == false) {
-            for aim in e.bonuses { if aim.kind == kind { let v = amount(aim.value, w); if kind == "prop" { put_prop(mut w, aim, v) } else { put_stat(mut w, aim.name, v) } } }
+        let part = if e.toggle.as_str() is .Some(said) { share_of(on, said.replace("Activate ", "")) ?? 0.0 } else if e.toggle.as_bool() ?? false { if on is .All { 1.0 } else { 0.0 } } else { 1.0 }
+        if e.kind == "raw_stat" && part > 0.0 {
+            for aim in e.bonuses { if aim.kind == kind { let v = amount(aim.value, w) * part; if kind == "prop" { put_prop(mut w, aim, v) } else { put_stat(mut w, aim.name, v) } } }
         }
         if e.kind != "stat_scaling" { continue }
         if follows(e) {
@@ -299,13 +312,13 @@ pub fn buffs_in(nodes: Vec<Node>, order: Vec<u64>) -> Vec<str> {
     out
 }
 
-pub fn kit_of(nodes: Vec<Node>, order: Vec<u64>, names: Map<str, u64>, is_charged: bool = false) -> Kit {
+pub fn kit_of(nodes: Vec<Node>, order: Vec<u64>, names: Map<str, u64>, on: Switched = .Off) -> Kit {
     let w = Works { bundles: bundled(nodes, order), sliders: Map.new(), stats: Map.new(), follows: [] }
     let all: Vec<(u64, u64)> = []
     for b in w.bundles { for e in b.effects { all.push(e) } }
-    for at in all { let e: view Effect = nodes[at.0].effects[at.1]; if e.slider && e.behavior != "overwrite" { w.sliders.insert(e.slider_name.clone(), (w.sliders.get_cloned(e.slider_name) ?? 0.0) + (if is_charged { amount(e.slider_max, w) } else { e.slider_default })) } }
-    spread(mut w, nodes, "prop", names, is_charged)
-    spread(mut w, nodes, "stat", names, is_charged)
+    for at in all { let e: view Effect = nodes[at.0].effects[at.1]; if e.slider && e.behavior != "overwrite" { w.sliders.insert(e.slider_name.clone(), (w.sliders.get_cloned(e.slider_name) ?? 0.0) + (if share_of(on, e.slider_name) is .Some(part) { amount(e.slider_max, w) * part } else { e.slider_default })) } }
+    spread(mut w, nodes, "prop", names, on)
+    spread(mut w, nodes, "stat", names, on)
     let drafts = [drafted(r, nodes, w) for r in recipes(nodes, all)]
     let (damage, healing) = (factors(w.stats, "damMult."), factors(w.stats, "healMult."))
     let out = Kit { spells: [], marks: [], follows: w.follows.clone(), guard: 1.0, blood: w.stats.get_cloned("bloodPactCost") ?? 0.0, mana: product(factors(w.stats, "manaMult."), "") }
@@ -315,6 +328,43 @@ pub fn kit_of(nodes: Vec<Node>, order: Vec<u64>, names: Map<str, u64>, is_charge
         let sum = Sum { blows: [], heal: 0.0 }
         unfold(d, d.shown, 0, 1.0, w, damage, healing, mut sum)
         out.spells.push(Spell { id: d.id, name: d.name.clone(), shown: d.shown.clone(), cost: d.cost, gain: d.gain, blows: sum.blows.clone(), heal: sum.heal })
+    }
+    out
+}
+
+priv fn mixed_in(mut blows: Vec<Blow>, own: Blow, part: f64) {
+    let count = own.count * part
+    if count <= 0.0 { return }
+    let .Some(at) = blows.find_index({ b => b.mult == own.mult && b.is_spell == own.is_spell && b.is_fast == own.is_fast && b.is_boosted == own.is_boosted }) else { blows.push(Blow { count, ..own }); return }
+    let all = blows[at].count + count
+    for n in 0..6u64 { blows[at].boost[n] = (blows[at].boost[n] * blows[at].count + own.boost[n] * count) / all }
+    blows[at].count = all
+}
+
+pub fn cycle_kit(nodes: Vec<Node>, order: Vec<u64>, names: Map<str, u64>, r: Rhythm) -> Kit {
+    let plain = kit_of(nodes, order, names)
+    let (sets, kits): (Vec<Vec<(str, f64)>>, Vec<Kit>) = ([], [])
+    for m in r.moments { if !sets.contains(m.states) { sets.push(m.states.clone()); kits.push(kit_of(nodes, order, names, .Some(m.states.clone()))) } }
+    let out = Kit { spells: [], marks: [], follows: plain.follows.clone(), guard: if r.guard.is_empty() { plain.guard } else { kit_of(nodes, order, names, .Some(r.guard.clone())).guard }, blood: plain.blood, mana: plain.mana }
+    let sums: Vec<f64> = Vec.filled(MARKS, 0.0)
+    for m in r.moments { add_marks(mut sums, kits[sets.find_index({ s => s == m.states }) ?? 0].marks, 1.0 / r.moments.len().to_f64()) }
+    if r.moments.is_empty() { add_marks(mut sums, plain.marks, 1.0) }
+    for n in 0..MARKS { if sums[n] != 0.0 { out.marks.push((n, sums[n])) } }
+    for own in plain.spells {
+        let all: f64 = 0.0
+        for m in r.moments { if m.spell == own.id { all += m.rate } }
+        if all <= 0.0 { out.spells.push(own.clone()); continue }
+        let (blows, cost, gain): (Vec<Blow>, f64, f64) = ([], 0.0, 0.0)
+        for m in r.moments {
+            if m.spell != own.id { continue }
+            for s in kits[sets.find_index({ s => s == m.states }) ?? 0].spells {
+                if s.id != own.id || s.name != own.name { continue }
+                cost += (s.cost ?? 0.0) * m.rate / all
+                gain += s.gain * m.rate / all
+                for b in s.blows { mixed_in(mut blows, b, m.rate / all) }
+            }
+        }
+        out.spells.push(Spell { id: own.id, name: own.name.clone(), shown: own.shown.clone(), cost: if own.cost is .Some(_) { .Some(cost) } else { .None }, gain, blows, heal: own.heal })
     }
     out
 }

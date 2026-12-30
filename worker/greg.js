@@ -5,6 +5,7 @@ import { build } from './builds.js'
 import { draw } from './charts.js'
 import { belongings, Files, isMade } from './files.js'
 import { Sandboxes } from './sandbox.js'
+import { names, voiced } from './voices.js'
 
 const DAY = 86_400_000
 const FRESH = 300_000
@@ -298,7 +299,7 @@ export class Greg extends DurableObject {
     const inputs = job.do === 'lean' ? [] : await belongings(job, read)
     const desk = `${job.message}-${job.do === 'lean' ? 'proof' : 'desk'}`
     this.#desks.set(job.message, new Set(this.#desks.get(job.message)).add(desk))
-    const { looks, ...made } = await this.env.LAB.getByName(desk).work({ ...job, inputs })
+    const { looks, ...made } = await this.#withVoices(job, more => this.env.LAB.getByName(desk).work({ ...job, inputs, ...more }))
     if (looks?.length) this.#looks.set(job.message, looks)
     const lost = []
     const keep = (files, kind) => (files ?? []).flatMap(({ name, bytes }) => {
@@ -309,6 +310,20 @@ export class Greg extends DurableObject {
     const [cards, files] = [keep(made.cards, 'card'), keep(made.files, 'file')]
     const said = lost.length ? `${made.said}\n${lost.join(', ')} did not fit: all files of an answer may have 9 MB together` : made.said
     return { status: 200, body: JSON.stringify({ ...made, said, cards, files }) }
+  }
+
+  async #withVoices({ speaks }, work) {
+    const key = speaks && this.env.ELEVENLABS_API_KEY
+    if (!key) return work()
+    const first = await work({ voices: names })
+    if (!first.needs) return first
+    try {
+      const { spent, ...sound } = await voiced(key, first.needs)
+      return { ...await work({ voices: names, sound }), spent }
+    } catch (error) {
+      this.#report('get voices', error)
+      return error.isRefusal ? { failed: true, said: `The song was refused: ${error.said}` } : work()
+    }
   }
 
   async #stats(url) {

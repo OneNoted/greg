@@ -8,20 +8,24 @@ priv const LONGEST_FILM: u64 = 80_000
 priv const MOST_FACES_USED: u64 = 8
 priv const NANO_A_MS: u64 = 60
 priv const UNTIL_ASLEEP_MS: u64 = 60_000
+priv const VOICES_A_MONTH: u64 = 1_000 * CENT
+
+priv fn has_voices(what: str, now: u64) -> bool needs { Store } fails { Broken } { what is "skit" | "brainrot" && number("SELECT coalesce(sum(spent.cost), 0) FROM spent JOIN asks USING (message) WHERE kind = 'voice' AND at >= ?", [int(month_start(now))])? < VOICES_A_MONTH }
 
 @derive(std.Json)
-priv struct Task { @std.Json(rename: "do") what: str, message: str, at: str, text: str, title: str, kind: str, seconds: f64, people: Vec<str>, show: Option<Vec<str>>, swap: Vec<str>, look: Vec<str>, music: str, earlier: str, voice: str, language: str, style: str, name: str }
+priv struct Task { @std.Json(rename: "do") what: str, message: str, at: str, text: str, title: str, kind: str, seconds: f64, people: Vec<str>, show: Option<Vec<str>>, swap: Vec<str>, look: Vec<str>, music: str, earlier: str, voice: str, language: str, style: str, name: str, song: str, speaks: bool }
 
 @derive(std.Json)
-priv struct Made { failed: bool = false, said: str = "", cards: Vec<File> = [], files: Vec<File> = [], pages: u64 = 0, used: Vec<str> = [], ms: u64 = 0, views: Vec<str> = [], source: str = "" }
+priv struct Made { failed: bool = false, said: str = "", cards: Vec<File> = [], files: Vec<File> = [], pages: u64 = 0, used: Vec<str> = [], ms: u64 = 0, views: Vec<str> = [], source: str = "", spent: u64 = 0 }
 
-priv fn sent_to_lab(j: Job, what: str, given: Input, kind: str, earlier: str = "") -> Made needs { Store, World } fails { Broken, Trouble } {
+priv fn sent_to_lab(j: Job, what: str, given: Input, kind: str, earlier: str = "", now: u64 = 0) -> Made needs { Store, World } fails { Broken, Trouble } {
     let people = given.people.filter({ id => is_id(id) })
     people.truncate(MOST_FACES_USED)
-    let task = Task { what: what.clone(), message: j.asked.message.clone(), at: j.at.clone(), seconds: given.seconds ?? 0.0, people, text: if what == "film" && (given.text ?? "") == "" { "" } else { said_of(given.text, "text", if what == "film" { LONGEST_FILM } else { LONGEST_SOURCE })? }, title: clipped((given.title ?? "").trim(), 100), kind: kind.clone(), show: given.show.clone(), swap: given.swap.clone(), look: given.look.clone(), music: (given.music ?? "").trim().lower(), earlier: earlier.clone(), voice: (given.voice ?? "").trim().lower(), language: (given.language ?? "").trim().lower(), style: (given.style ?? "").trim().lower(), name: clipped((given.name ?? "").trim(), 30) }
+    let task = Task { what: what.clone(), message: j.asked.message.clone(), at: j.at.clone(), seconds: given.seconds ?? 0.0, people, text: if what == "film" && (given.text ?? "") == "" { "" } else { said_of(given.text, "text", if what == "film" { LONGEST_FILM } else { LONGEST_SOURCE })? }, title: clipped((given.title ?? "").trim(), 100), kind: kind.clone(), show: given.show.clone(), swap: given.swap.clone(), look: given.look.clone(), music: (given.music ?? "").trim().lower(), earlier: earlier.clone(), voice: (given.voice ?? "").trim().lower(), language: (given.language ?? "").trim().lower(), style: (given.style ?? "").trim().lower(), name: clipped((given.name ?? "").trim(), 30), song: clipped((given.song ?? "").trim(), 300), speaks: has_voices(what, now)? }
     let reply = one(Call { to: "lab", path: j.asked.message.clone(), body: std.json.encode(task) })
     let made = std.json.decode<Made>(reply.body) catch { std.json.Bad { .. } => fail Trouble { why: "The machine for this did not start just now. Do it without" } }
-    add_cost(j.asked.message, NANO_A_MS * (made.ms + UNTIL_ASLEEP_MS))?
+    add_cost(j.asked.message, NANO_A_MS * (made.ms + UNTIL_ASLEEP_MS) + made.spent)?
+    if made.spent > 0 { keep_spent(j.asked.message, "voice", made.spent, Tokens {})? }
     made
 }
 
@@ -67,8 +71,8 @@ pub fn make_video(j: Job, given: Input) -> str needs { Store, World } fails { Br
     "The film appears below your answer: ${made.said}\nIf something in it still bothers you, correct it with swap and film it once more. Otherwise your answer is now one line of at most ten words that hands it over, like a friend does, with nothing about how it was made."
 }
 
-pub fn make_skit(j: Job, given: Input) -> str needs { Store, World } fails { Broken, Trouble } {
-    let made = sent_to_lab(j, if (given.style ?? "").trim().lower().starts_with("obby") { "brainrot" } else { "skit" }, given, "")?
+pub fn make_skit(j: Job, given: Input, now: u64) -> str needs { Store, World } fails { Broken, Trouble } {
+    let made = sent_to_lab(j, if (given.style ?? "").trim().lower().starts_with("obby") { "brainrot" } else { "skit" }, given, "", "", now)?
     if made.failed { fail Trouble { why: "It didn't work: ${clipped(made.said, 1_500)}" } }
     run("DELETE FROM files WHERE message = ? AND name LIKE '${CARD}card-%$MADE'", [text(j.asked.message)])?
     for f in made.cards { kept_file(j, f, CARD)? }

@@ -389,7 +389,17 @@ def brainrot(job):
             emoji.setdefault(len(lines) - 1, found[0])
     if sum(len(line.split()) for line in lines) > 140:
         raise Wrong('140 words are the most, title included. Tell it shorter')
-    sound, words = voice.spoken(lines, kind, language)
+    if job.get('voices') and not job.get('sound'):
+        return {'failed': False, 'said': '', 'needs': {'lines': [{'text': line, 'voice': 'guy'} for line in lines], 'song': '', 'language': language}}
+    if job.get('sound'):
+        parts, words, now = [], [], 0.0
+        for number, (piece, timed) in enumerate(voice.cut_up(job['sound'])):
+            words += [{**word, 'from': round(word['from'] + now, 3), 'to': round(word['to'] + now, 3), 'line': number} for word in timed]
+            parts += [piece, np.zeros(4_000)]
+            now += (len(piece) + 4_000) / 44_100
+        sound = np.concatenate(parts)
+    else:
+        sound, words = voice.spoken(lines, kind, language)
     seconds = round(len(sound) / 44_100 + 1.9, 2)
     np.save('/tmp/voice.npy', sound)
     faces = [f'{person}.png' for person in job.get('people') or [] if (WORK / f'{person}.png').is_file()]
@@ -407,15 +417,29 @@ def skit(job):
     language = (job.get('language') or 'english').lower()
     if language not in voice.LANGUAGES:
         raise Wrong(f'language is {", ".join(voice.LANGUAGES)}')
+    human, given, sings = job.get('voices') or (), job.get('sound'), (job.get('song') or '').strip()
+    files, people = {path.name for path in WORK.iterdir()}, job.get('people') or []
     try:
-        play, sound, cues = theatre.directing(job['text'], language, {path.name for path in WORK.iterdir()}, job.get('people') or [])
+        lines = theatre.script(job['text'], files, people, human)
+        words = [voice.without_directions(theatre.spoken_in(beat['text'])) for beat, _ in lines]
+        if human and not given:
+            asked = [{'text': text, 'voice': ''} for text in words] if sings else [{'text': f'[{theatre.TONES[beat["mood"]]}] {theatre.spoken_in(beat["text"])}' if beat['mood'] in theatre.TONES else theatre.spoken_in(beat['text']), 'voice': one['human']} for beat, one in lines if one['human'] != 'robot']
+            if sum(len(text.split()) for text in words) > 125:
+                raise Wrong('125 words are the most. Cut it shorter')
+            if asked:
+                return {'failed': False, 'said': '', 'needs': {'lines': asked, 'song': sings, 'language': language}}
+        song = voice.sung_lines(words, voice.without_intro(given)) if given and sings else None
+        if given and sings and not song:
+            raise Wrong('The singer did not follow the lines. Make them simpler and try once more')
+        play, sound, cues = theatre.directing(job['text'], language, files, people, human if given else (), voice.cut_up(given) if given and not sings else None, song)
     except theatre.Wrong as wrong:
         raise Wrong(str(wrong))
-    np.save('/tmp/voice.npy', sound)
+    if not song:
+        np.save('/tmp/voice.npy', sound)
     play['booms'] = [cue['at'] for cue in cues if cue['name'] in {'boom', 'hit'}]
     script = '\n'.join(f'cue({json.dumps(cue["name"])}, {cue["at"]}, {cue["volume"]})' for cue in cues)
     text = '<style>body{background:#000}canvas{display:block}</style><canvas width="720" height="1280"></canvas>' + f'<script>window.__ready = new Promise(done => {{ window.__go = done }}); window.__skit = {json.dumps(play).replace("</", "<\\/")}; {script}</script><script type="module">{(DESK / "skit.js").read_text()}</script>'
-    made = film({'do': 'film', 'text': text, 'seconds': play['seconds'], 'look': job.get('look') or [], 'swap': [], 'music': job.get('music') or 'playful', 'shape': 'tall', 'voice': '/tmp/voice.npy', 'title': ''})
+    made = film({'do': 'film', 'text': text, 'seconds': play['seconds'], 'look': job.get('look') or [], 'swap': [], 'music': 'song.mp3' if song else job.get('music') or 'playful', 'shape': 'tall', 'voice': '' if song else '/tmp/voice.npy', 'title': ''})
     broken = [line for line in made['said'].splitlines() if line.startswith('Error')]
     return {**made, 'said': '\n'.join(broken) or (made['said'] if job.get('look') else f'{play["seconds"]:.0f} seconds'), 'looks': made['looks'] if job.get('look') else [], 'source': ''}
 

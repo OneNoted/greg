@@ -4,6 +4,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Random, .Stdio]
     deps: [
         Dep { name: "greg" }
+        Dep { name: "plainly" }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }

@@ -77,12 +77,13 @@ pub fn style_tree(s: Style, nodes: Vec<Node>, level: u64) -> Vec<u64> { grown(no
 
 pub fn promise(g: Gear, s: Style, kit: Kit, goal: Goal, level: u64, d: Data) -> (f64, f64) {
     let (m, worth, damage): (Vec<f64>, f64, f64) = (Vec.filled(MARKS, 0.0), -1.0e12, 0.0)
+    let r = rhythm_of(s)
     add_marks(mut m, typical(level, 0, 0.0), 1.0)
     add_marks(mut m, kit.marks, 1.0)
     add_marks(mut m, marks_of(g, d.names), 1.0)
     for e in 0..5u64 {
         let f = figures_of(kit, weapon_of(g, same_powders(e, g.slots, g.level, d.sizes.powder_tiers), d.sizes.powder_tiers), m, level)
-        let o = outcome_of(kit, f, rhythm_of(s), goal.fight)
+        let o = outcome_of(kit, f, r, goal.fight)
         worth = worth.max(worth_of(goal, f, o, m))
         damage = damage.max(o.damage)
     }
@@ -90,22 +91,24 @@ pub fn promise(g: Gear, s: Style, kit: Kit, goal: Goal, level: u64, d: Data) -> 
 }
 
 priv fn suits(s: Style, w: Whole, d: Data) -> f64 {
-    let kit = kit_of(w.nodes, ordered_nodes(w.nodes, style_tree(s, w.nodes, w.build.level), []), d.names)
+    let kit = cycle_kit(w.nodes, ordered_nodes(w.nodes, style_tree(s, w.nodes, w.build.level), []), d.names, rhythm_of(s))
     for g in w.worn { if g.slot == WEAPON { return promise(g.gear, s, kit, goal_of("", w.build.level), w.build.level, d).1 / s.usual } }
     0.0
 }
 
 priv const CLASSES: [(str, str); 10] = [("mage", "mage"), ("archer", "archer"), ("warrior", "warrior"), ("assassin", "assassin"), ("shaman", "shaman"), ("wizard", "mage"), ("hunter", "archer"), ("knight", "warrior"), ("ninja", "assassin"), ("skyseer", "shaman")]
 
+priv fn swings(s: Style) -> bool { rhythm_of(s).moments.any({ m => m.spell == 0 && (m.rate > 0.5 || !m.is_running) }) }
+
 pub fn is_called(s: Style, said: str) -> f64 {
     let sum: f64 = 0.0
-    for word in s.name.split(" ") { if says(said, ["${word[0..std.num.min(word.len(), 5)]}"][..]) { sum += 1_000.0 } }
-    sum + (if says(said, ["melee"][..]) && s.hits || says(said, ["spell"][..]) && !s.hits { 100.0 } else { 0.0 })
+    for word in s.name.split(" ") { if plainly.says(said, ["${word[0..std.num.min(word.len(), 5)]}"][..]) { sum += 1_000.0 } }
+    sum + (if plainly.says(said, ["melee"][..]) && swings(s) || plainly.says(said, ["spell"][..]) && !swings(s) { 100.0 } else { 0.0 })
 }
 
 pub fn class_in(said: str) -> str {
-    for (word, class) in CLASSES { if says(said, ["$word"][..]) { return "$class" } }
-    for s in STYLES { for word in s.name.split(" ") { if !(word is "spell" | "melee" | "heavy" | "light") && says(said, ["${word[0..std.num.min(word.len(), 5)]}"][..]) { return "${s.class}" } } }
+    for (word, class) in CLASSES { if plainly.says(said, ["$word"][..]) { return "$class" } }
+    for s in STYLES { for word in s.name.split(" ") { if !(word is "spell" | "melee" | "heavy" | "light") && plainly.says(said, ["${word[0..std.num.min(word.len(), 5)]}"][..]) { return "${s.class}" } } }
     ""
 }
 
@@ -115,7 +118,7 @@ pub fn armed(d: Data, class: str, said: str, wish: Wish, level: u64) -> Option<G
     let nodes = plain_hits(class)
     nodes.append_move(within<Node>(d.tree, titled(class)))
     settle(mut nodes)
-    let kit = kit_of(nodes, ordered_nodes(nodes, style_tree(STYLES[at], nodes, level), []), d.names)
+    let kit = cycle_kit(nodes, ordered_nodes(nodes, style_tree(STYLES[at], nodes, level), []), d.names, rhythm_of(STYLES[at]))
     let (best, out): (f64, Option<Gear>) = (-1.0e12, .None)
     for g in d.stock.gear {
         if g.class != class || g.level + MOST_BELOW < level || !is_usable(g, level, class, wish) { continue }
@@ -126,14 +129,21 @@ pub fn armed(d: Data, class: str, said: str, wish: Wish, level: u64) -> Option<G
     out
 }
 
+pub fn weapon_in(w: Whole) -> Option<str> {
+    for g in w.worn { if g.slot == WEAPON { return .Some(g.gear.name.clone()) } }
+    .None
+}
+
 pub fn styled(w: Whole, d: Data, said: str, class: str, is_new: bool) -> (Style, Vec<u64>) {
     let (best, at, now): (f64, u64, Vec<u64>) = (-1.0, 0, tree_of(w))
     let is_open = now.is_empty() || is_new
+    let usual: Vec<(str, f64)> = if weapon_in(w) is .Some(name) { played_as(name) } else { [] }
     for n in 0..STYLES.len() {
         if STYLES[n].class != class { continue }
         let own = tree_spots("${STYLES[n].tree}", w.nodes)
         let sum: f64 = if is_open { suits(STYLES[n], w, d) } else { [k for k in own if now.contains(k)].len().to_f64() / own.len().to_f64() * 100.0 }
         sum += is_called(STYLES[n], said)
+        if is_open { for k in 0..usual.len() { if usual[k].0 == STYLES[n].name { sum += 500.0 - 10.0 * k.to_f64() } } }
         if is_open && STYLES[n].name == "paladin" && goal_of(said, 1).life > 0.9 { sum *= 2.0 }
         if sum > best { best = sum; at = n }
     }

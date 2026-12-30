@@ -13,6 +13,7 @@ const VERDICT = 'verdict'
 const MOST_LOOKS = { run_code: 6, show_page: 3, make_video: 10 }
 const ALIKE = 3
 const SHOWN_EVERY = 1_500
+const MOST_SOLVES = 3
 const ONCE = new Set(['create_poll', 'remember', 'web_search'])
 const TRIES = 7
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -35,6 +36,7 @@ export class Ask extends DurableObject {
   #sending
   #isWarm = false
   #looked = {}
+  #solved = 0
 
   constructor(ctx, env) {
     super(ctx, env)
@@ -186,6 +188,7 @@ export class Ask extends DurableObject {
         this.#looked[name] = (this.#looked[name] ?? 0) + Boolean(outcome.pictures?.length)
         if (outcome.pictures?.length && this.#looked[name] > (MOST_LOOKS[name] ?? 2)) return outcome.said ? `${outcome.said.text}\nYou get no more pictures of it. Correct what you still know to be wrong, then go on.` : outcome.said
         if (outcome.said && outcome.pictures?.length) return { output: [{ type: 'text', text: `${outcome.said.text}\n${name === 'make_video' || outcome.said.text.includes('Of a video you see') ? DIRECT : LOOK}` }, ...outcome.pictures.map(base64 => ({ type: 'image', mime: base64.startsWith('/9j/') ? 'image/jpeg' : 'image/png', base64 }))] }
+        if (outcome.said && name === 'wynnbuilder' && args.what === 'solve' && ++this.#solved >= MOST_SOLVES) return `${outcome.said.text}\n\nThat was build number ${this.#solved} for one request. Answer now with the best of them.`
         if (outcome.said) return outcome.said.text
         ask({ sleep: { until: outcome.wait.until, signals: [{ signal: VERDICT, key: call.id }] } })
       }

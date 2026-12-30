@@ -501,7 +501,7 @@ def level(sound):
     return max(1e-6, np.sqrt((parts[parts > parts.max() * 0.2] ** 2).mean()))
 
 
-def compose(seconds, mood, cues, out, own=None, seed=7, voice=None):
+def compose(seconds, mood, cues, out, own=None, seed=7, voice=None, front=False):
     noise, size = np.random.default_rng(seed), int(seconds * RATE)
     mix = np.zeros((size, 2))
     if mood in MOODS:
@@ -509,7 +509,7 @@ def compose(seconds, mood, cues, out, own=None, seed=7, voice=None):
         mix += music * 0.155 / level(music)
     elif own:
         sound = heard(own, seconds)
-        mix[:len(sound)] += sound[:size] * 0.16 / level(sound)
+        mix[:len(sound)] += sound[:size] * (0.2 if front else 0.16) / level(sound)
     root = pitch(MOODS.get(mood, MOODS['calm'])['root'] % 12 + 48)
     dry, wet = np.zeros((size + RATE * 3, 2)), np.zeros((size + RATE * 3, 2))
     for one in cues:

@@ -1,88 +1,95 @@
 namespace builds
 
-pub struct Goal { pub hit: f64, pub life: f64, pub bulk: f64, pub speed: f64, pub regen: f64, pub fight: f64, pub floor: f64, pub comfort: f64, pub extra: Vec<(u64, f64)>, pub most_skills: u64, pub is_cheap: bool, pub is_poison: bool, pub is_lavish: bool }
+pub struct Goal { pub hit: f64, pub life: f64, pub spare_life: f64, pub bulk: f64, pub speed: f64, pub regen: f64, pub fight: f64, pub floor: f64, pub comfort: f64, pub extra: Vec<(u64, f64)>, pub most_skills: u64, pub is_cheap: bool, pub is_poison: bool, pub is_lavish: bool }
 
-pub struct Rhythm { pub casts: Vec<(u64, f64)>, pub lasting: Vec<u64>, pub hits: bool }
+pub struct Moment { pub spell: u64, pub rate: f64, pub is_running: bool, pub states: Vec<(str, f64)> }
+
+pub struct Rhythm { pub moments: Vec<Moment>, pub guard: Vec<(str, f64)>, pub hits: bool }
 
 @derive(Copy)
-pub struct Outcome { pub damage: f64, pub spells: f64, pub used: f64, pub gained: f64, pub kept: f64, pub poison: f64 }
+pub struct Outcome { pub damage: f64, pub spells: f64, pub used: f64, pub gained: f64, pub lent: f64, pub kept: f64, pub dry_after: f64, pub poison: f64 }
 
-priv const FLOOR: f64 = 18_000.0
-priv const COMFORT: f64 = 32_000.0
+priv const HOLDS_AT: f64 = 0.6
 priv const UNEASE: f64 = 0.6
 priv const BESIDE_POISON: f64 = 0.4
 priv const LIFE: f64 = 0.3
-priv const FIGHT: f64 = 20.0
+priv const SPARE_LIFE: f64 = 0.04
+priv const GLASS: f64 = 9_000.0
+priv const ANY_LIFE: f64 = 28_000.0
+priv const FIGHT: f64 = 60.0
+priv const BURST_EVERY: f64 = 12.0
+priv const BLOOD_A_SECOND: f64 = 600.0
 priv const LAST_LEVEL: f64 = 121.0
 priv const SLOWEST: f64 = -10.0
 priv const ENOUGH_SPEED: f64 = 80.0
 priv const LEAST_MANA: f64 = 5.0
 
+priv fn states_of(said: str) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    for one in said.split(";") { if (try one.split_once("=")) is .Ok(cut) { out.push(("${cut.before}", std.num.parse_f64(cut.after) ?? 0.0)) } }
+    out
+}
+
 pub fn rhythm_of(s: Style) -> Rhythm {
-    let out = Rhythm { casts: [], lasting: [], hits: s.hits }
-    for one in s.rhythm.split(" ") { if (try one.split_once(":")) is .Ok(cut) { out.casts.push((std.num.parse_u64(cut.before) ?? 0, (std.num.parse_f64(cut.after) ?? 0.0) / 10.0)) } }
-    for one in s.lasting.split(" ") { if one != "" { out.lasting.push(std.num.parse_u64(one) ?? 0) } }
+    let out = Rhythm { moments: [], guard: states_of(s.guard), hits: false }
+    for one in s.moments.split("|") {
+        let cut = one.split_once("*") catch { NotFound => continue }
+        let rest = cut.after.split_once("*") ?? std.text.Pair { before: cut.after, after: "" }
+        let own = Moment { spell: std.num.parse_u64(cut.before.trim_matches("~")) ?? 0, rate: std.num.parse_f64(rest.before) ?? 0.0, is_running: cut.before.starts_with("~"), states: states_of(rest.after) }
+        if own.spell == 0 && own.is_running { out.hits = true }
+        out.moments.push(own)
+    }
     out
 }
 
-pub fn plain(said: str) -> str {
-    let out = " ${said.lower()} "
-    for mark in [",", ".", ";", ":", "!", "?", "/", "(", ")", "-", "+", "\"", "\n"] { out = out.replace("$mark", " ") }
-    out
-}
+pub fn casts(r: Rhythm, spell: u64) -> bool { r.moments.any({ m => m.spell == spell }) }
 
-pub fn says(said: str, words: [str]) -> bool { words.any({ w => " $said".contains(" $w") }) }
+pub fn runs(r: Rhythm, spell: u64) -> bool { r.moments.any({ m => m.spell == spell && m.is_running }) }
 
-priv const NEGATORS: [str; 10] = ["no", "not", "non", "without", "avoid", "isn't", "don't", "never", "less", "hates"]
-priv const FILLERS: [str; 9] = ["a", "an", "any", "the", "too", "very", "want", "be", "being"]
-
-pub fn refuses(said: str, word: str) -> bool {
-    let at = " $said".find(" $word") catch { NotFound => return false }
-    let before = ["$w" for w in " $said"[..at].split_whitespace()]
-    let last = before.len()
-    last > 0 && (NEGATORS[..].any({ n => n == before[last - 1] }) || last > 1 && FILLERS[..].any({ f => f == before[last - 1] }) && NEGATORS[..].any({ n => n == before[last - 2] }))
-}
-
-priv fn wants(said: str, words: [str]) -> bool { words.any({ w => says(said, ["$w"][..]) && !refuses(said, "$w") }) }
-
-pub fn goal_of(said: str, level: u64) -> Goal {
-    let size = std.f64.pow(level.to_f64() / LAST_LEVEL, 2.2)
-    let g = Goal { hit: 1.0, life: LIFE, bulk: 0.0, speed: 0.05, regen: 0.0, fight: FIGHT, floor: FLOOR * size, comfort: COMFORT * size, extra: [], most_skills: 5, is_cheap: false, is_poison: false, is_lavish: false }
-    let is_most = wants(said, ["highest", "most ", "max", "as much", "as high", "as possible", "biggest", "numbers up"][..])
-    if wants(said, ["damage", "dps", "dmg", "nuke", "hits hard", "strong"][..]) { g.hit = if is_most { 1.6 } else { 1.3 }; g.life = if is_most { 0.25 } else { 0.4 }; if is_most { g.floor *= 0.75; g.comfort *= 0.7 } }
-    if wants(said, ["glass", "one shot", "oneshot", "sacrific", "everything for", "all in "][..]) { g.hit = 1.5; g.life = 0.2; g.floor *= 0.5; g.comfort = g.floor }
-    if wants(said, ["hp", "health"][..]) { g.bulk = if is_most { 3.0 } else { 1.5 } }
-    if wants(said, ["tank", "surviv", "ehp", "health", "hp", "defen", "durable", "sturdy", "don't die"][..]) { g.life = if wants(said, ["damage", "dps"][..]) { 1.0 } else if is_most { 2.5 } else { 1.6 }; g.floor *= 1.8; g.comfort *= 1.8 }
-    if wants(said, ["mana", "sustain", "spam"][..]) { g.fight = 45.0 }
-    if wants(said, ["fast", "speed", "mobil", "walk", "run"][..]) { g.speed = 0.4 }
-    if wants(said, ["regen", "life steal", "lifesteal", "healing", "heals"][..]) && !wants(said, ["mana regen"][..]) { g.regen = 0.3 }
-    if wants(said, ["loot"][..]) { g.extra.push((LOOT, 0.006)); g.speed = 0.3 }
-    if wants(said, ["xp", "level up", "leveling", "levelling", "grind"][..]) { g.extra.push((XP, 0.008)) }
-    g.is_lavish = is_most || wants(said, ["best possible", "money", "mythic tome"][..])
-    g.is_poison = wants(said, ["poison", "posion", "toxic", "venom"][..])
-    if refuses(said, "rainbow") || wants(said, ["mono"][..]) { g.most_skills = 3 }
-    g.is_cheap = wants(said, ["cheap", "budget", "afford", "poor", "low cost", "beginner"][..])
+pub fn goal_of(wish: str, level: u64, usual: f64 = ANY_LIFE) -> Goal {
+    let (said, size) = (plainly.plain(wish), std.f64.pow(level.to_f64() / LAST_LEVEL, 2.2))
+    let g = Goal { hit: 1.0, life: LIFE, spare_life: SPARE_LIFE, bulk: 0.0, speed: 0.05, regen: 0.0, fight: FIGHT, floor: 0.0, comfort: usual * size, extra: [], most_skills: 5, is_cheap: false, is_poison: false, is_lavish: false }
+    let is_most = plainly.wants(said, ["highest", "most ", "max", "as much", "as high", "as possible", "biggest", "numbers up"][..])
+    let bar = plainly.life_named(wish)
+    let is_frail = plainly.is_frail(said)
+    if plainly.wants(said, ["damage", "dps", "dmg", "nuke", "hits hard", "strong"][..]) { g.hit = if is_most { 1.6 } else { 1.3 }; if is_most { g.comfort *= 0.8 } }
+    if is_frail { g.hit = 1.5; g.life = 0.2; g.comfort = std.f64.min(usual * 0.5, GLASS) * size } else if bar is .None {
+        if plainly.wants(said, ["hp", "health"][..]) { g.bulk = if is_most { 3.0 } else { 1.5 } }
+        if plainly.wants(said, plainly.TOUGH[..]) { g.life = if plainly.wants(said, ["damage", "dps"][..]) { 1.0 } else if is_most { 2.5 } else { 1.6 }; g.spare_life = g.life; g.comfort *= 1.8 }
+    }
+    if bar is .Some(own) { g.comfort = own.life }
+    g.floor = g.comfort * (if bar is .Some(own) && own.is_least { 1.0 } else { HOLDS_AT })
+    if plainly.wants(said, ["mana", "sustain", "spam"][..]) { g.fight = FIGHT * 3.0 }
+    if plainly.wants(said, ["fast", "speed", "mobil", "walk", "run"][..]) { g.speed = 0.4 }
+    if plainly.wants(said, ["regen", "life steal", "lifesteal", "healing", "heals"][..]) && !plainly.wants(said, ["mana regen"][..]) { g.regen = 0.3 }
+    if plainly.wants(said, ["loot"][..]) { g.extra.push((LOOT, 0.006)); g.speed = 0.3 }
+    if plainly.wants(said, ["xp", "level up", "leveling", "levelling", "grind"][..]) { g.extra.push((XP, 0.008)) }
+    g.is_lavish = is_most || plainly.wants(said, ["best possible", "money", "mythic tome"][..])
+    g.is_poison = plainly.wants(said, ["poison", "posion", "toxic", "venom"][..])
+    if plainly.refuses(said, "rainbow") || plainly.wants(said, ["mono"][..]) { g.most_skills = 3 }
+    g.is_cheap = plainly.wants(said, ["cheap", "budget", "afford", "poor", "low cost", "beginner"][..])
     g
 }
 
 pub fn outcome_of(k: Kit, f: Figures, r: Rhythm, fight: f64) -> Outcome {
-    let (burst, lasting, used, gained): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, f.gain)
-    for n in 0..k.spells.len() {
-        let rate: f64 = 0.0
-        for c in r.casts { if c.0 == k.spells[n].id { rate = c.1 } }
-        used += f.costs[n] * rate / k.mana
-        gained += k.spells[n].gain * rate
-        if k.spells[n].blows.is_empty() { continue }
-        if r.lasting.contains(k.spells[n].id) { lasting += f.hits[n] } else { burst += f.hits[n] * rate }
+    let (cast, swung, used, gained): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, f.gain)
+    for m in r.moments {
+        if m.spell == 0 && m.is_running { swung += f.melee * m.rate; continue }
+        for n in 0..k.spells.len() {
+            if k.spells[n].id != m.spell { continue }
+            if m.spell == 0 { swung += f.hits[n] * m.rate; continue }
+            if !m.is_running { used += f.costs[n] * m.rate / k.mana; gained += k.spells[n].gain * m.rate }
+            if !k.spells[n].blows.is_empty() { cast += f.hits[n] * m.rate * (if m.is_running && !k.spells[n].is_steady() { 1.0 / BURST_EVERY } else { 1.0 }) }
+        }
     }
-    let have = gained + f.pool / fight + (if k.blood > 0.0 { 5_000.0 / k.blood / fight } else { 0.0 })
-    let kept = if used > 0.0 { (have / used).max(0.05).min(1.0) } else { 1.0 }
-    let spells = (burst + lasting) * kept
-    Outcome { damage: spells + (if r.hits { f.melee } else { 0.0 }), spells, used, gained, kept, poison: f.poison + f.venom * kept }
+    let (pool, lent) = (f.pool, if k.blood > 0.0 { BLOOD_A_SECOND / k.blood } else { 0.0 })
+    if lent > 0.0 { gained = gained.max(0.0) }
+    let kept = if used > 0.0 { ((gained + lent + pool / fight) / used).max(0.05).min(1.0) } else { 1.0 }
+    Outcome { damage: cast * kept + swung, spells: cast * kept, used, gained, lent, kept, dry_after: if used > gained + lent { pool / (used - gained - lent) } else { 0.0 }, poison: f.poison + f.venom * kept }
 }
 
 pub fn worth_of(g: Goal, f: Figures, o: Outcome, m: Vec<f64>) -> f64 {
-    let sum = g.hit * std.f64.ln((if g.is_poison { o.damage * BESIDE_POISON + o.poison } else { o.damage }).max(1.0)) + g.life * std.f64.ln(f.effective.max(1.0)) + g.bulk * std.f64.ln(f.health.max(1.0))
+    let sum = g.hit * std.f64.ln((if g.is_poison { o.damage * BESIDE_POISON + o.poison } else { o.damage }).max(1.0)) + g.life * std.f64.ln(f.effective.max(1.0).min(g.comfort)) + g.spare_life * std.f64.ln(f.effective.max(1.0) / g.comfort).max(0.0) + g.bulk * std.f64.ln(f.health.max(1.0))
     sum -= 2.0 * std.f64.ln(g.floor / f.effective.max(1.0)).max(0.0) + UNEASE * std.f64.ln(g.comfort / f.effective.max(1.0)).max(0.0)
     sum += g.speed * m[SPD].min(ENOUGH_SPEED) / 100.0 - 0.02 * (SLOWEST - m[SPD]).max(0.0)
     sum += g.regen * (f.regen + m[LS] / 3.0).max(0.0) / f.health * 10.0

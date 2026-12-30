@@ -54,7 +54,7 @@ priv fn told_piece(w: Whole, slot: u64, tiers: Sizes, shop: Shop, is_long: bool)
 }
 
 priv fn told_spell(s: Spell, hit: f64, cost: f64) -> str {
-    let is_steady = s.shown.contains("DPS") || s.shown.contains("Second")
+    let is_steady = s.is_steady()
     "${s.name} ${thousands(hit)}${if is_steady { " a second" } else if s.id == 0 { " a hit" } else { "" }}${if s.cost is .Some(_) { " for ${thousands(cost)} mana" } else { "" }}"
 }
 
@@ -62,26 +62,26 @@ priv fn told_spells(s: Sight, f: Figures, r: Rhythm, is_long: bool) -> str {
     let named: Vec<str> = []
     for n in 0..s.kit.spells.len() {
         let own: view Spell = s.kit.spells[n]
-        if own.blows.is_empty() || !is_long && !(own.id == 0 && r.hits || r.lasting.contains(own.id) || r.casts.any({ c => c.0 == own.id })) { continue }
+        if own.blows.is_empty() || !is_long && !casts(r, own.id) { continue }
         if own.id > 0 || is_long || r.hits { named.push(told_spell(own, f.hits[n], f.costs[n])) }
     }
     std.text.join(named, ", ")
 }
 
 priv fn told_damage(s: Sight, r: Rhythm, o: Outcome, is_long: bool) -> str {
-    "Damage: about ${thousands(o.damage)} a second in a normal fight. ${told_spells(s, s.figures, r, is_long)}${if r.hits || is_long { ". Main attack ${thousands(s.figures.melee)} a second" } else { "" }}."
+    "Damage: about ${thousands(o.damage)} a second, kept up over the whole spell cycle with the buffs that are really on then. In it: ${told_spells(s, s.figures, r, is_long)}${if r.hits { ". Main attack ${thousands(s.figures.melee)} a second" } else { "" }}.${if s.best == "" { "" } else { " Biggest single hit in the cycle: ${s.best} for ${thousands(s.best_hit)}." }}"
 }
 
 priv fn told_mana(o: Outcome) -> str {
     if o.used <= 0.0 { return "Mana: ${thousands(o.gained)} a second comes in." }
-    "Mana: ${thousands(o.gained)} a second comes in, the usual spells take ${thousands(o.used)}${if o.kept > 0.99 { ", which holds through a normal fight" } else { ", so only ${thousands(o.kept * 100.0)}% of that damage holds in a longer fight" }}."
+    "Mana: ${thousands(o.gained)} a second comes in, the cycle takes ${thousands(o.used)}${if o.lent > 0.0 && o.used > o.gained { ", and Blood Pact pays the rest with health" } else if o.dry_after == 0.0 { ", so it can go on for ever" } else { ", so it runs dry after ${thousands(o.dry_after)} seconds of casting without a pause${if o.kept < 0.97 { " and the damage above is ${thousands(o.kept * 100.0)}% of the full cycle" } else { "" }}" }}."
 }
 
-priv fn weak_spots(s: Sight, o: Outcome, level: u64) -> str {
+priv fn weak_spots(s: Sight, o: Outcome, usual: f64) -> str {
     let (out, m): (Vec<str>, view Vec<f64>) = ([], s.marks)
     let guards = guards_of(m)
-    if s.figures.effective < goal_of("", level).floor { out.push("dies quickly") }
-    if o.kept < 0.9 { out.push("runs out of mana") }
+    if s.figures.effective < usual * 0.55 { out.push("dies in a hit or two") }
+    if o.kept < 0.85 { out.push("not enough mana for the cycle") }
     if s.figures.regen < 0.0 - s.figures.health / 100.0 { out.push("loses health all the time (${thousands(s.figures.regen)} regen)") }
     if m[SPD] < -10.0 { out.push("slow (${thousands(m[SPD])}% walk speed)") }
     for e in 0..5u64 { if guards[e] < 0.0 - s.figures.health / 60.0 { out.push("weak to ${ELEMENTS_TOLD[e]} (${thousands(guards[e])})") } }
@@ -104,23 +104,24 @@ pub fn told_build(w: Whole, d: Data, why: Vec<str>, is_long: bool, is_poison: bo
     let class = whole_class(w)
     let pieces = [told_piece(w, slot, d.sizes, d.shop, is_long) for slot in 0..9u64]
     let (style, usual) = styled(w, d, "", class, false)
+    let weapon = weapon_in(w) ?? ""
+    let (players, life) = (played_as(weapon), usual_life(weapon, style))
     out.push("${if class == "" { "A build without a known class" } else { "${titled(class)}, ${style.name}" }}, level ${w.build.level}")
     out.push(if is_long { "- ${std.text.join(pieces, "\n- ")}" } else { "Gear: ${std.text.join(pieces, "; ")}." })
     if class == "" { return std.text.join(out, "\n") }
-    let s = sight_of(w, d, usual)
     let r = rhythm_of(style)
+    let s = sight_of(w, d, usual, r)
+    if style.cycle != "" { out.push("Spell cycle of a ${titled("${style.name}")}: ${style.cycle}.") }
+    if !players.is_empty() && !players.any({ p => p.0 == style.name }) { out.push("Players run $weapon as ${std.text.join(["${p.0}" for p in players], " or ")} rather than ${style.name}.") }
     let o = outcome_of(s.kit, s.figures, r, goal_of("", w.build.level).fight)
     out.push("${if w.on.is_empty() { "No ability tree in the link. Counted here with the usual one of ${style.name}: " } else { "Ability tree: " }}${told_tree(w, usual, is_long)}.")
     out.push(told_damage(s, r, o, is_long))
-    if !s.buffs.is_empty() {
-        let high = outcome_of(s.peak_kit, s.peak, r, goal_of("", w.build.level).fight)
-        out.push("Only for the moments when every buff and shield is up at once (${std.text.join(s.buffs, ", ")}): about ${thousands(high.damage)} a second${if s.peak.effective > s.figures.effective * 1.02 { " and ${thousands(s.peak.effective)} effective health" } else { "" }}.${if is_long { " Then: ${told_spells(s, s.peak, r, true)}." } else { "" }}")
-    }
+    if is_long && !s.buffs.is_empty() { out.push("On paper, with every buff and shield at once (${std.text.join(s.buffs, ", ")}): ${told_spells(s, s.peak, r, true)}${if s.peak.effective > s.figures.effective * 1.02 { ", and ${thousands(s.peak.effective)} effective health" } else { "" }}. Nobody holds that, so don't quote it as damage a second.") }
     let poison = s.figures.venom / 2.0
     if poison > 0.0 && (is_long || is_poison) { out.push("Poison: ${thousands(poison)} per 3 seconds on the gear. WynnBuilder counts that as Total Poison DPS ${thousands(s.figures.poison + s.figures.venom)}, ${thousands(s.figures.poison)} melee and ${thousands(s.figures.venom)} spell, on top of the damage above.") }
-    out.push("Health: ${thousands(s.figures.health)}, effective ${thousands(s.figures.effective)}, regen ${thousands(s.figures.regen)}, life steal ${thousands(s.marks[LS])}.${if is_long { let guards = guards_of(s.marks); " Elemental defences: ${std.text.join(["${ELEMENTS_TOLD[e]} ${thousands(guards[e])}" for e in 0..5u64], ", ")}." } else { "" }}")
+    out.push("Health: ${thousands(s.figures.health)}, effective ${thousands(s.figures.effective)} (good players have about ${thousands(life)} on this weapon and archetype, more brings nothing unless the role asks for it), regen ${thousands(s.figures.regen)}, life steal ${thousands(s.marks[LS])}.${if is_long { let guards = guards_of(s.marks); " Elemental defences: ${std.text.join(["${ELEMENTS_TOLD[e]} ${thousands(guards[e])}" for e in 0..5u64], ", ")}." } else { "" }}")
     out.push(told_mana(o))
-    out.push(weak_spots(s, o, w.build.level))
+    out.push(weak_spots(s, o, life))
     out.push(told_points(points_of(w, d.stock.sets), w.build.level))
     if is_long { out.push(totals(w, d.stock.sets)) }
     let named: Vec<str> = []

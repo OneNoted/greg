@@ -160,7 +160,7 @@ export class Town {
           name: 'greg',
           compatibilityDate: '2026-10-11',
           exports: { Greg: { type: 'durable-object', storage: 'sqlite' }, Ask: { type: 'durable-object', storage: 'sqlite' } },
-          env: { GREG: object('Greg'), ASK: object('Ask'), LAB: { type: 'durable-object', worker: 'lab', exportName: 'Desk' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' }, OPENAI_API_KEY: { type: 'text', value: 'openai-secret' }, ANTHROPIC_API_KEY: { type: 'text', value: 'anthropic-secret' }, ODYSSEY_TOKEN: { type: 'text', value: 'odyssey-secret' }, CLOUDFLARE_ACCOUNT: { type: 'text', value: 'acc' }, CLOUDFLARE_BILLING_TOKEN: { type: 'text', value: 'bill-secret' } },
+          env: { GREG: object('Greg'), ASK: object('Ask'), LAB: { type: 'durable-object', worker: 'lab', exportName: 'Desk' }, DISCORD_TOKEN: { type: 'text', value: 'discord-secret' }, OPENAI_API_KEY: { type: 'text', value: 'openai-secret' }, ANTHROPIC_API_KEY: { type: 'text', value: 'anthropic-secret' }, ODYSSEY_TOKEN: { type: 'text', value: 'odyssey-secret' }, CLOUDFLARE_ACCOUNT: { type: 'text', value: 'acc' }, CLOUDFLARE_BILLING_TOKEN: { type: 'text', value: 'bill-secret' }, ELEVENLABS_API_KEY: { type: 'text', value: 'voice-secret' } },
           manifest: { mainModule: 'test.js', modules }
         },
         dev: { outboundService: { type: 'fetcher', handler: request => this.#answer(request) } }
@@ -195,6 +195,8 @@ export class Town {
     if (!this.resumed) await this.until(() => this.did('GET', /^applications\/@me$/).length, 'Greg asks who owns him')
     return this
   }
+
+  voice() { return new Response('quota_exceeded', { status: 401 }) }
 
   jobs = []
   rested = []
@@ -325,6 +327,7 @@ export class Town {
       this.looked = [...this.looked ?? [], url.href]
       return url.pathname.includes('gone') ? new Response('', { status: 404 }) : new Response('pixels')
     }
+    if (url.hostname === 'api.elevenlabs.io') return this.voice(url.pathname, await request.json(), request.headers.get('xi-api-key'))
     if (url.hostname === 'api.openai.com') return this.#think(await request.json(), request.headers.get('authorization'))
     if (this.slow && url.hostname === 'api.anthropic.com') {
       this.slow = false
