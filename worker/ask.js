@@ -22,7 +22,7 @@ const APIS = {
   anthropic: { api: { anthropic: { thinking: 'marked' } }, base: 'https://api.anthropic.com' }
 }
 
-const LOOK = 'This is how it looks. Check it like a strict teacher: does every line, direction, angle, number and label say what is true, and is anything overlapping, cut off, too small or empty? If something is, correct it before you use it.'
+const LOOK = 'This is how it looks. Check it like a strict teacher: does every line, direction, angle, number and label say what is true, and is anything overlapping, cut off, too small or empty? Is it drawn the way their textbook draws it, and does it answer every point they made? If not, correct it before you use it.'
 const DIRECT = 'Look at each picture as a hard art director would: would you stop scrolling for it? What is weak, empty, clumsy, crooked, crowded, unreadable, or looks like every other film? Name the two or three worst things to yourself and correct exactly those.'
 const SPEAK = 'You stopped without a word, and nobody has seen anything yet. Answer the request now with what you found, in one to three sentences and without looking anything up. If there is really nothing to say, write SILENT.'
 
@@ -178,7 +178,7 @@ export class Ask extends DurableObject {
         const { name } = call.code
         this.#looked[name] = (this.#looked[name] ?? 0) + Boolean(outcome.pictures?.length)
         if (outcome.pictures?.length && this.#looked[name] > (MOST_LOOKS[name] ?? 2)) return outcome.said ? `${outcome.said.text}\nYou get no more pictures of it. Correct what you still know to be wrong, then go on.` : outcome.said
-        if (outcome.said && outcome.pictures?.length) return { output: [{ type: 'text', text: `${outcome.said.text}\n${name === 'make_video' ? DIRECT : LOOK}` }, ...outcome.pictures.map(base64 => ({ type: 'image', mime: base64.startsWith('/9j/') ? 'image/jpeg' : 'image/png', base64 }))] }
+        if (outcome.said && outcome.pictures?.length) return { output: [{ type: 'text', text: `${outcome.said.text}\n${name === 'make_video' || outcome.said.text.includes('Of a video you see') ? DIRECT : LOOK}` }, ...outcome.pictures.map(base64 => ({ type: 'image', mime: base64.startsWith('/9j/') ? 'image/jpeg' : 'image/png', base64 }))] }
         if (outcome.said) return outcome.said.text
         ask({ sleep: { until: outcome.wait.until, signals: [{ signal: VERDICT, key: call.id }] } })
       }

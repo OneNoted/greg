@@ -13,20 +13,20 @@
 #let picture(source, alt: none, ..more) = align(center, block(breakable: false, layout(room => {
   let whole = image(source, alt: alt)
   let size = measure(whole)
-  let most = if is-card { 190pt } else { 320pt }
+  let most = if is-card { 250pt } else { 320pt }
   let scale = calc.min(room.width / size.width, most / size.height, 1.6)
   image(source, alt: alt, width: size.width * scale)
 })))
 
 #let sheet(title: "", body) = {
-  set page(..if is-card { (width: 412pt, height: 262pt, margin: (x: 17pt, y: 14pt)) } else { (paper: "a4", margin: (x: 22mm, y: 20mm), numbering: "1") })
+  set page(..if is-card { (width: 412pt, height: auto, margin: (x: 17pt, y: 14pt)) } else { (paper: "a4", margin: (x: 22mm, y: 20mm), numbering: "1") })
   set text(font: ("Libertinus Serif", "Noto Color Emoji"), size: if is-card { 12.5pt } else { 11pt }, fill: ink)
   set par(leading: 0.6em, spacing: 0.95em, justify: true)
   set list(marker: [•], spacing: 0.7em)
   set enum(numbering: "1.", spacing: 0.75em)
   set table(stroke: (_, y) => (bottom: if y == 0 { 0.9pt + ink } else { 0.5pt + hair }, top: if y == 0 { 0.9pt + ink }), inset: (x: 7pt, y: 6pt), )
   set line(stroke: 0.6pt + ink)
-  show heading: it => block(above: 1.25em, below: 0.65em, sticky: true, text(size: if it.level < 3 { 1.12em } else { 1em }, weight: "bold", it.body))
+  show heading: it => block(above: 1.25em, below: 0.65em, sticky: true, { if is-card { place(left + top, dx: -16pt, dy: 1pt, rect(width: 3pt, height: 3pt, fill: rgb("#ff00ff"))) }; text(size: if it.level < 3 { 1.12em } else { 1em }, weight: "bold", it.body) })
   show math.equation: set text(font: "New Computer Modern Math", size: 1em)
   show math.equation.where(block: true): set block(above: 0.95em, below: 0.95em, breakable: false)
   show table: set par(justify: false)

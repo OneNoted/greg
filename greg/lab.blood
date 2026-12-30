@@ -42,11 +42,12 @@ pub fn show_page(j: Job, given: Input, now: u64) -> str needs { Store, World } f
     run("DELETE FROM files WHERE message = ? AND (name LIKE '${CARD}card-%$MADE' OR name LIKE '%.pdf$MADE')", [text(j.asked.message)])?
     for name in made.used { run("DELETE FROM files WHERE message = ? AND name = ?", [text(j.asked.message), text("$name$MADE")])? }
     for f in made.cards { kept_file(j, f, CARD)? }
-    for f in made.files { kept_file(j, f)? }
+    let papers = if given.pdf == .Some(true) { made.files.clone() } else { [] }
+    for f in papers { kept_file(j, f)? }
     let mistakes = examined(j, made.views, given.text ?? "", now)?
     if mistakes != "" { return "The page is made, but somebody who knows the subject has checked it and says:\n$mistakes\nWork each point out for yourself. Where it is right, correct the source, also a drawing with run_code, and call show_page again with the whole page. Where it is wrong, leave it. If nothing has to change, answer with one line of at most ten words that hands it over. People only ever see the last version and know nothing of this check: never mention it, or anything that you changed, fixed or verified." }
     let complaints = if made.said == "" { "" } else { " The browser says: ${clipped(made.said, 900)}. Correct that with another show_page if it matters." }
-    "It appears below your answer, as ${made.cards.len()} ${if made.cards.len() == 1 { "picture" } else { "pictures" }}${if made.files.is_empty() { "" } else { " and a PDF" }}.$complaints Everybody sees it, so your answer is now one line of at most ten words that hands it over, like a friend does. Nothing about what is on it, how it was made, or what was changed, fixed or checked."
+    "It appears below your answer, as ${made.cards.len()} ${if made.cards.len() == 1 { "picture" } else { "pictures" }}${if papers.is_empty() { "" } else { " and a PDF" }}.$complaints Everybody sees it, so your answer is now one line of at most ten words that hands it over, like a friend does. Nothing about what is on it, how it was made, or what was changed, fixed or checked."
 }
 
 priv fn film_of(message: str) -> str needs { Store } fails { Broken } {
@@ -71,7 +72,7 @@ pub fn run_code(j: Job, given: Input) -> str needs { Store, World } fails { Brok
     if !(kind is "python" | "lean") { fail Trouble { why: "kind is python or lean" } }
     let made = sent_to_lab(j, kind, given, kind)?
     for f in made.files { kept_file(j, f)? }
-    let files = if made.files.is_empty() { "" } else { "\nAttached to your answer: ${std.text.join([f.name.clone() for f in made.files], ", ")}. If you explain something with it, make a page now with show_page, with the picture on it as ![](${made.files[0].name}): formulas and steps don't belong in the chat." }
+    let files = if made.files.is_empty() { "" } else { "\nAttached to your answer: ${std.text.join([f.name.clone() for f in made.files], ", ")}. If you explain something with it, say it in the chat in two to five short sentences." }
     let said = clipped(made.said, MOST_FOUND)
     if made.failed { fail Trouble { why: "It ended with an error:\n$said$files" } }
     "${if said != "" { said } else if kind == "lean" { "Lean accepts it, without any complaint." } else { "It ran and printed nothing." }}$files"

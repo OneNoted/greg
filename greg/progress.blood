@@ -8,7 +8,7 @@ pub struct Working { pub message: str, pub steps: Vec<Step> = [] }
 
 priv const MOST_STEPS: u64 = 6
 priv const LONGEST_THOUGHT: u64 = 200
-priv const TOOLS: [str; 9] = ["make_video", "show_page", "run_code", "find_person", "search_messages", "read_messages", "web_search", "draw_chart", "read_audit_log"]
+priv const TOOLS: [str; 10] = ["make_video", "physics_course", "show_page", "run_code", "find_person", "search_messages", "read_messages", "web_search", "draw_chart", "read_audit_log"]
 
 priv fn plain(said: str) -> str {
     let out = said.replace("\n", " ").replace("*", "").replace("`", "").replace("_", "\\_").replace("<", "").replace(">", "").trim()
@@ -49,6 +49,7 @@ pub fn told_step(s: Step) -> str {
         "season" => if given.territories is .None && given.captures is .None { "📊 looking at the season" } else { "📊 working out the season rating" },
         "captures" => "🗺️ going through the captures${if (given.guild ?? given.territory ?? "") == "" { "" } else { " of ${plain(given.guild ?? given.territory ?? "")}" }}",
         "wiki" => "📖 reading the wiki about “${plain(given.query ?? "")}”",
+        "physics_course" => "📚 looking at the course: ${plain(given.topic ?? "")}",
         "wynnbuilder" => match (given.what ?? "") { "read" => "🛠️ taking the build apart", "solve" => "🛠️ working out the best gear", "make" => "🛠️ putting a build together", _ => "🛠️ going through the gear" },
         "territory" => if name == "" { "🗺️ comparing all territories" } else { "🗺️ checking $name on the map" },
         "show_map" => "🗺️ getting the map",

@@ -25,6 +25,7 @@ MOST_PICTURE = 2_500_000
 MOST_BYTES = 8_000_000
 MOST_LOOKS = 2
 TALL = 1.08
+CARD, CUT, EDGE = 960, 24, 36
 SAID_FIRST, SAID_LAST = 2_500, 6_000
 MOST_HEARD = 4_000_000
 MOMENTS = 9
@@ -147,6 +148,23 @@ def whole_page(cards):
     return base64.b64encode(pathlib.Path('/tmp/look.png').read_bytes()).decode()
 
 
+def looked_at(source, visible):
+    import taste
+    from PIL import Image
+    if not visible or not re.search(r'manim|PIL|cairo|cv2', source):
+        return []
+    told = taste.complaints(taste.written_in(source))
+    path = pathlib.Path('/tmp/corner.png')
+    if visible[0].suffix.lower() in VIDEOS:
+        run(['ffmpeg', '-y', '-loglevel', 'error', '-sseof', '-1', '-i', str(visible[0]), '-frames:v', '1', str(path)], 20)
+    elif visible[0].suffix.lower() in PICTURES:
+        path = visible[0]
+    if path.exists():
+        with Image.open(path) as picture:
+            told += taste.background(picture)
+    return told
+
+
 def python(job):
     before = seen()
     pathlib.Path('/tmp/code.py').write_text(job['text'])
@@ -180,6 +198,7 @@ def python(job):
         if WORK not in path.parents:
             shutil.copy(path, WORK / path.name)
     visible = [path for path in [*kept, *(path for path in reversed(new) if path not in kept)] if path.suffix.lower() != '.svg']
+    said += ''.join(f'\n{one}' for one in looked_at(job['text'], visible))
     if any(path.suffix.lower() in VIDEOS for path in visible[:MOST_LOOKS]):
         said += f'\nOf a video you see {MOMENTS} moments, from left to right and down.'
     return {'failed': code != 0, 'said': said.strip(), 'files': files, 'looks': looks(visible)}
@@ -250,6 +269,63 @@ def trimmed(path, paper=None):
         whole.save(path, optimize=True)
 
 
+def without_border(path):
+    from PIL import Image, ImageChops
+    with Image.open(path) as picture:
+        if picture.mode not in {'RGB', 'RGBA'}:
+            return
+        whole = Image.new('RGB', picture.size, 'white')
+        whole.paste(picture, mask=picture.getchannel('A') if picture.mode == 'RGBA' else None)
+    box = ImageChops.difference(whole, Image.new('RGB', whole.size, 'white')).point(lambda dot: 255 if dot > 8 else 0).getbbox()
+    if box and (box[2] - box[0]) * (box[3] - box[1]) < 0.96 * whole.width * whole.height:
+        whole.crop((max(0, box[0] - 12), max(0, box[1] - 12), min(whole.width, box[2] + 12), min(whole.height, box[3] + 12))).save(path)
+
+
+def divided_up(folder):
+    import numpy as np
+    from PIL import Image
+    sheets = sorted(folder.glob('card*.png'))
+    if not sheets:
+        return
+    whole = Image.open(sheets[0]).convert('RGB')
+    dots = np.array(whole).astype(int)
+    marks = (dots[:, :, 0] > 200) & (dots[:, :, 1] < 90) & (dots[:, :, 2] > 200)
+    marks[:, 60:] = False
+    heads = np.flatnonzero(marks.any(axis=1))
+    dots[marks] = 255
+    whole = Image.fromarray(dots.astype('uint8'))
+    blank = (dots.min(axis=2) > 246).all(axis=1)
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], blank.astype(int), [0]])))
+    gaps = [(int(a), int(b)) for a, b in zip(edges[::2], edges[1::2])]
+    first, last = gaps[0][1] if gaps and gaps[0][0] == 0 else 0, gaps[-1][0] if gaps and gaps[-1][1] == len(blank) else len(blank)
+    inner = [(a, b) for a, b in gaps if a > first and b < last and b - a >= CUT]
+    spots = [first, *((a + b) // 2 for a, b in inner), last]
+    after_head = {n + 1 for n, (a, b) in enumerate(inner) if any(top <= a and a - top < 75 for top in heads)}
+    best = {0: (0, 0)}
+    for end in range(1, len(spots)):
+        ways = []
+        for start in range(end):
+            high = spots[end] - spots[start]
+            if start not in best or high > CARD and end - start > 1:
+                continue
+            cost = best[start][0] + 1 + ((CARD - high) / CARD) ** 2 * 2 + (6 if end in after_head and end < len(spots) - 1 else 0) + (3 if high < CARD / 4 else 0)
+            ways.append((cost, start))
+        if ways:
+            best[end] = min(ways)
+    cuts, at = [], len(spots) - 1
+    while at:
+        cuts.append((spots[best[at][1]], spots[at]))
+        at = best[at][1]
+    for sheet in sheets:
+        sheet.unlink()
+    for n, (top, low) in enumerate(cuts[::-1][:MOST_CARDS], 1):
+        part = whole.crop((0, top, whole.width, low))
+        rows = np.flatnonzero((np.array(part).min(axis=2) <= 246).any(axis=1))
+        framed = Image.new('RGB', (whole.width, int(rows[-1] - rows[0]) + 1 + 2 * EDGE), 'white')
+        framed.paste(part.crop((0, int(rows[0]), whole.width, int(rows[-1]) + 1)), (0, EDGE))
+        framed.save(folder / f'card-{n}.png', optimize=True)
+
+
 def latex(source):
     if '\\documentclass' not in source:
         source = '\\documentclass[11pt]{article}\n\\usepackage[margin=22mm]{geometry}\n\\usepackage{amsmath,amssymb,amsthm,mathtools,siunitx,tikz,pgfplots,booktabs,graphicx}\n\\pgfplotsset{compat=newest}\n\\pagestyle{empty}\n\\begin{document}\n' + source + '\n\\end{document}\n'
@@ -305,6 +381,9 @@ def page(job):
     if job.get('kind') == 'html':
         return html(job)
     text, kind, title = job['text'], job.get('kind') or 'markdown', job.get('title') or ''
+    for name in named(text):
+        if name.endswith('.png') and (WORK / name).is_file():
+            without_border(WORK / name)
     head = (DESK / 'page.typ').read_text()
     if kind == 'latex':
         latex(text)
@@ -324,6 +403,8 @@ def page(job):
         typst(paper, OUT / 'page.pdf')
         for card in OUT.glob('card*.png'):
             trimmed(card, None if own else (255, 255, 255))
+        if not own:
+            divided_up(OUT)
     cards = sorted(OUT.glob('card*.png'))
     if not cards:
         raise Wrong('The page is empty')

@@ -26,6 +26,7 @@ RUN curl -sSfL https://github.com/typst/typst/releases/download/v0.15.1/typst-x8
   && for eco in a b c d e; do curl -sSfL "https://raw.githubusercontent.com/lichess-org/chess-openings/48a8c0e733facfdc9a3723fe882e51ec28014074/$eco.tsv"; done | awk 'NR == 1 || !/^eco\t/' > /desk/openings.tsv \
   && cd /usr/local/share/fonts/web && for font in 'spacegrotesk/SpaceGrotesk[wght]' 'playfairdisplay/PlayfairDisplay[wght]' bebasneue/BebasNeue-Regular pressstart2p/PressStart2P-Regular 'caveat/Caveat[wght]' 'orbitron/Orbitron[wght]' 'cinzel/Cinzel[wght]' instrumentserif/InstrumentSerif-Regular archivoblack/ArchivoBlack-Regular anton/Anton-Regular vt323/VT323-Regular lobster/Lobster-Regular 'fredoka/Fredoka[wdth,wght]' 'outfit/Outfit[wght]' poppins/Poppins-Regular poppins/Poppins-Bold 'montserrat/Montserrat[wght]' 'oswald/Oswald[wght]' dmserifdisplay/DMSerifDisplay-Regular 'syne/Syne[wght]' bangers/Bangers-Regular creepster/Creepster-Regular pacifico/Pacifico-Regular silkscreen/Silkscreen-Regular unifrakturmaguntia/UnifrakturMaguntia-Book; do \
     curl -sSfgLO "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/$font.ttf" || exit 1; done && fc-cache -f
+RUN pip install --no-cache-dir schemdraw==0.23 && apt-get update && apt-get install -y --no-install-recommends espeak-ng && rm -rf /var/lib/apt/lists/*
 COPY --from=web /web/node_modules /desk/web/node_modules
 COPY --from=web /web/esm /desk/web/esm
 WORKDIR /desk

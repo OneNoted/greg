@@ -742,7 +742,7 @@ test('he shows a page as pictures and a PDF, and calculates', async () => {
     return { ms: 900, ...made.shift() }
   }
   town.exams = ['1. Two beams come in, but it must be one.', 'OK', 'never asked']
-  town.script.push([['run_code', { text: 'print(532 / 4 / 1.33)', show: ['film.png', 'data.csv'] }]], [['show_page', { title: 'Thin films', text: '$\\foo$' }]], [['show_page', { title: 'Thin films', text: 'Two beams come in. ![](film.png)' }]], [['show_page', { title: 'Thin films', text: 'So $\\Delta = 2nt$. ![](film.png)' }]], 'there you go, two waves out of step. I also fixed step 2, where two beams came in.')
+  town.script.push([['run_code', { text: 'print(532 / 4 / 1.33)', show: ['film.png', 'data.csv'] }]], [['show_page', { title: 'Thin films', text: '$\\foo$' }]], [['show_page', { title: 'Thin films', text: 'Two beams come in. ![](film.png)' }]], [['show_page', { title: 'Thin films', pdf: true, text: 'So $\\Delta = 2nt$. ![](film.png)' }]], 'there you go, two waves out of step. I also fixed step 2, where two beams came in.')
   const question = town.ask(ADA, 'explain thin film interference')
   const post = await town.until(() => town.posts().find(({ components }) => components), 'a page')
   assert.deepEqual(town.jobs.slice(at).map(({ do: what, kind }) => [what, kind]), [['python', 'python'], ['page', 'markdown'], ['page', 'markdown'], ['page', 'markdown']])
@@ -764,6 +764,24 @@ test('he shows a page as pictures and a PDF, and calculates', async () => {
   town.ask(ADA, 'what flips', { replies: town.messages[GENERAL].find(({ components }) => components?.length) })
   await town.until(() => town.posts().some(({ content }) => content === 'the flip at the top.'), 'a follow-up')
   assert.match(JSON.stringify(town.asked.at(-1).messages), /show_page showed everybody this page: So \$.*?2nt/)
+}, 20_000)
+
+test('he knows what the physics course wants on a topic', async () => {
+  const ask = async topic => {
+    const before = town.posts().length
+    town.asked.length = 0
+    town.script.push([['physics_course', { topic }]], 'ok')
+    town.ask(ADA, 'explain ' + topic)
+    await answered(before)
+    return JSON.stringify(town.asked.at(-1).messages)
+  }
+  const wedge = await ask('wedge fringe interference')
+  assert.match(wedge, /## Wedge fringes.*lower plate is flat.*Δx = λl\/2d.*Draw: wedge\(\)/)
+  assert.doesNotMatch(wedge, /## Capacitors/)
+  assert.match(await ask('coated (bloomed) lens, non reflective'), /## Thin films and coated lenses.*d = λ\/4n/)
+  assert.match(await ask('why does the current rise slowly in a coil'), /## Inductors/)
+  assert.match(await ask('escape velocity'), /## Gravitation/)
+  assert.match(await ask('basket weaving'), /The topics of Advanced Higher Physics: .*Wedge fringes/)
 }, 20_000)
 
 test('a page is examined on every model, with all that was asked about it before', async () => {

@@ -9,6 +9,9 @@ from urllib.parse import unquote, urlparse
 
 from playwright.sync_api import sync_playwright
 
+import taste
+from PIL import Image
+
 WEB = pathlib.Path('/desk/web')
 MODULES = WEB / 'node_modules'
 WORK = pathlib.Path('/work')
@@ -122,10 +125,13 @@ with sync_playwright() as playwright:
     else:
         page.wait_for_timeout(900)
     height = min(TALLEST, max(120, page.evaluate('Math.ceil(Math.max(document.body.getBoundingClientRect().bottom, document.body.scrollHeight))')))
+    told += taste.complaints(page.evaluate(taste.READ))
     if seconds:
         loop(page, seconds, height)
     else:
         page.screenshot(path=OUT / 'card-1.png', full_page=True, clip={'x': 0, 'y': 0, 'width': width, 'height': height})
+        with Image.open(OUT / 'card-1.png') as picture:
+            told += taste.background(picture)
     browser.close()
 
 print(json.dumps(list(dict.fromkeys(told))[:6]))

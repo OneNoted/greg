@@ -9,6 +9,7 @@ import time
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+import taste
 import tune
 
 DESK = pathlib.Path(__file__).parent
@@ -135,7 +136,7 @@ def moved(page, now, to, pace):
 
 
 def stills(page, shoot, times, seconds, told):
-    out, now, noticed, slow, pace, until = [], 0, {}, [], {'step': 0.05}, time.monotonic() + 70
+    out, now, noticed, slow, pace, until, written, papers = [], 0, {}, [], {'step': 0.05}, time.monotonic() + 70, {}, []
     for at in times:
         if out and time.monotonic() > until:
             told.append(f'Only {len(out)} of {len(times)} pictures were ready in time')
@@ -146,7 +147,9 @@ def stills(page, shoot, times, seconds, told):
         out.append((at, file))
         for kind, what in page.evaluate(CHECK, 0.6):
             noticed.setdefault((kind, what), []).append(at)
+        written.update(page.evaluate(taste.READ))
         with Image.open(file) as picture:
+            papers.append(taste.background(picture))
             low, high = zip(*picture.convert('RGB').resize((64, 36)).getextrema())
             if max(b - a for a, b in zip(low, high)) < 14:
                 noticed.setdefault(('empty', 'the picture is empty'), []).append(at)
@@ -156,6 +159,9 @@ def stills(page, shoot, times, seconds, told):
         shoot()
         now += 0.001
         slow.append((time.monotonic() - began, at, stepped))
+    told.extend(taste.complaints(list(written.items())))
+    if sum(map(bool, papers)) * 2 > len(papers):
+        told.extend(papers[-1] or next(filter(None, papers)))
     many = {}
     for (kind, what), at in sorted(noticed.items(), key=lambda one: ('empty', 'over', 'cut', 'small').index(one[0][0])):
         many[kind] = many.get(kind, 0) + 1
