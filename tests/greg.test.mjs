@@ -623,6 +623,29 @@ test('he goes on from his own work, but not from what only one person may see', 
   assert.ok(!first.includes('AUDITSECRET'))
 })
 
+test('of his past work he gets only what is meant in full', async () => {
+  const ask = async (who, words, name, more) => {
+    town.script.push(...name ? [[['stats', { what: 'player', name }]]] : [], 'said about ' + words)
+    const before = town.posts().length
+    const { id } = town.ask(who, words, more)
+    await answered(before)
+    return id
+  }
+  const work = () => /<your_work>.*?<\/your_work>/.exec(town.asked.at(-1).messages.map(message => JSON.stringify(message)).join(''))[0].split('\\n\\n')
+  const first = await ask(ADA, 'raids of eve?', 'Evelyn')
+  await ask(ADA, 'raids of eve again?', 'Evelyn')
+  await ask(MOD, 'and once more?', 'Evelyn')
+  await ask(ADA, 'sure?')
+  const [old, own, newest] = work().slice(-3)
+  assert.match(old, /raids of eve\?.*- stats .*….*You said: said about raids of eve\?/)
+  assert.ok(old.length < 700 && own.length > 2 * old.length && newest.length > 2 * old.length, [old, own, newest].map(({ length }) => length).join())
+  const reply = town.messages[GENERAL].find(({ content }) => content === 'said about raids of eve?')
+  await ask(ADA, 'how so?', '', { replies: { ...reply, message_reference: { message_id: first } } })
+  const again = work()
+  assert.match(again.at(-1), /raids of eve\?/)
+  assert.ok(again.at(-1).length > 2 * again.at(-2).length)
+})
+
 test('each server has pages of its own, from a text or a post', async () => {
   const system = () => JSON.stringify(town.asked.at(-1).system)
   const guide = town.miss(MOD, 'guide', GENERAL)

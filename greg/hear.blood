@@ -103,7 +103,7 @@ pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> ne
     let open = p.server.quotable(p.here, who)
     let reads = p.server.reads(p.here, who)
     if reads && !open.contains(asked.channel) { open.push(asked.channel.clone()) }
-    let work: Vec<Work> = if reads { recent_work(m.channel_id, std.num.max(since, since_mine), now)? } else { [] }
+    let work: Vec<Work> = if reads { recent_work(m.channel_id, who.id, m.referenced_message, me, std.num.max(since, since_mine), now)? } else { [] }
     let past = [t.clone() for t in search_talks(server, question, who.id, open, 4)? if t.at < now.saturating_sub(HOUR_MS) && t.at > sent_at("$since_mine") && (t.channel != asked.channel || t.at > sent_at("$since"))]
     let model = model_named(s.model) catch { Unknown { why } => fail Broken { why } }
     let links = linked(server)?
