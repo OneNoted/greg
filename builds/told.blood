@@ -111,7 +111,7 @@ pub fn told_build(w: Whole, d: Data, why: Vec<str>, is_long: bool, is_poison: bo
     if class == "" { return std.text.join(out, "\n") }
     let r = rhythm_of(style)
     let s = sight_of(w, d, usual, r)
-    if style.cycle != "" { out.push("Spell cycle of a ${titled("${style.name}")}: ${style.cycle}.") }
+    if style.cycle != "" { out.push("Spell cycle for ${style.name}: ${style.cycle}.") }
     if !players.is_empty() && !players.any({ p => p.0 == style.name }) { out.push("Players run $weapon as ${std.text.join(["${p.0}" for p in players], " or ")} rather than ${style.name}.") }
     let o = outcome_of(s.kit, s.figures, r, goal_of("", w.build.level).fight)
     out.push("${if w.on.is_empty() { "No ability tree in the link. Counted here with the usual one of ${style.name}: " } else { "Ability tree: " }}${told_tree(w, usual, is_long)}.")
@@ -126,6 +126,6 @@ pub fn told_build(w: Whole, d: Data, why: Vec<str>, is_long: bool, is_poison: bo
     if is_long { out.push(totals(w, d.stock.sets)) }
     let named: Vec<str> = []
     for a in w.build.aspects { if a is .Some(pair) { for k in w.aspects { if k.id == pair.0 { named.push("${k.name} (tier ${pair.1})") } } } }
-    out.push("${if w.tomes.is_empty() { "No tomes" } else { "Tomes: ${std.text.join([t.1.name.clone() for t in w.tomes], ", ")}" }}${if named.is_empty() { ", no aspects" } else { ". Aspects: ${std.text.join(named, ", ")}" }}. Stats are best rolls. The other numbers leave out abilities that have to be switched on or charged.")
+    out.push("${if w.tomes.is_empty() { "No tomes" } else { "Tomes: ${std.text.join([t.1.name.clone() for t in w.tomes], ", ")}" }}${if named.is_empty() { ", no aspects" } else { ". Aspects: ${std.text.join(named, ", ")}" }}. Stats are best rolls. How the cycle is played, and which buffs are on in it, is an estimate.")
     std.text.join(out, "\n")
 }
