@@ -10,13 +10,12 @@ import { scripts } from './scripts.mjs'
 
 const HOME = 1
 const VERDICT = 'verdict'
-const MOST_LOOKS = { run_code: 3, show_page: 2, make_video: 10 }
+const MOST_LOOKS = { run_code: 6, show_page: 3, make_video: 10 }
 const ALIKE = 3
 const SHOWN_EVERY = 1_500
 const ONCE = new Set(['create_poll', 'remember', 'web_search'])
 const TRIES = 7
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
-const read = bytes => JSON.parse(new TextDecoder().decode(bytes))
 const price = ({ input, cached, output }) => ({ input: input * 1_000, cache_read: cached * 1_000, output: output * 1_000, cache_write: input * 1_250, cache_write_long: input * 2_000 })
 const APIS = {
   openai: { api: { responses: { in_place: true, strict: true } }, base: 'https://api.openai.com/v1' },
@@ -62,7 +61,7 @@ export class Ask extends DurableObject {
 
   async signal({ task, call, yes }) {
     if (!this.agent) return console.error('A button came after the end')
-    const { signalled } = read(await this.agent.submit({ signal: { task, key: { signal: VERDICT, key: call }, value: yes } }))
+    const { signalled } = await this.agent.submit({ signal: { task, key: { signal: VERDICT, key: call }, value: yes } })
     if (signalled?.how !== 'delivered') console.error('A button was not heard', JSON.stringify(signalled))
   }
 
@@ -161,7 +160,7 @@ export class Ask extends DurableObject {
   }
 
   async #latest() {
-    const { rows } = read(await this.agent.read({ entries: { conversation: HOME, from: 0, to: Number.MAX_SAFE_INTEGER, page: { limit: 1, newest_first: true } } })).entries
+    const { entries: { rows } } = await this.agent.read({ entries: { conversation: HOME, from: 0, to: Number.MAX_SAFE_INTEGER, page: { limit: 1, newest_first: true } } })
     return rows[0]?.entry.messages.map(({ reply }) => reply).filter(Boolean) ?? []
   }
 
@@ -178,7 +177,7 @@ export class Ask extends DurableObject {
         if (outcome.refused) throw Error(outcome.refused.why)
         const { name } = call.code
         this.#looked[name] = (this.#looked[name] ?? 0) + Boolean(outcome.pictures?.length)
-        if (outcome.pictures?.length && this.#looked[name] > (MOST_LOOKS[name] ?? 2)) return outcome.said ? `${outcome.said.text}\nIt is good enough now. Take it as it is and go on.` : outcome.said
+        if (outcome.pictures?.length && this.#looked[name] > (MOST_LOOKS[name] ?? 2)) return outcome.said ? `${outcome.said.text}\nYou get no more pictures of it. Correct what you still know to be wrong, then go on.` : outcome.said
         if (outcome.said && outcome.pictures?.length) return { output: [{ type: 'text', text: `${outcome.said.text}\n${name === 'make_video' ? DIRECT : LOOK}` }, ...outcome.pictures.map(base64 => ({ type: 'image', mime: base64.startsWith('/9j/') ? 'image/jpeg' : 'image/png', base64 }))] }
         if (outcome.said) return outcome.said.text
         ask({ sleep: { until: outcome.wait.until, signals: [{ signal: VERDICT, key: call.id }] } })
@@ -206,7 +205,7 @@ export class Ask extends DurableObject {
       said = await this.#said()
     }
     await this.#quiet()
-    const { models, uncounted } = read(await agent.spending())
+    const { models, uncounted } = await agent.spending()
     const sum = of => Object.values(models).reduce((all, one) => all + of(one), 0)
     const cost = Math.ceil(sum(({ cost }) => cost) / 1_000)
     const tokens = { fresh: sum(({ usage }) => usage.input), written: sum(({ usage }) => usage.cache_write), cached: sum(({ usage }) => usage.cache_read), output: sum(({ usage }) => usage.output) }

@@ -513,6 +513,7 @@ export class Town {
   async #think(body, key) {
     this.asked.push(body)
     if (key !== 'Bearer openai-secret') return new Response('{}', { status: 401 })
+    if (/strict examiner/.test(body.instructions)) return Response.json({ output: [{ type: 'reasoning' }, { type: 'message', content: [{ type: 'output_text', text: this.exams?.shift() ?? 'OK' }] }], usage: { input_tokens: 3000, output_tokens: 900 } })
     if (!body.stream) return Response.json({ output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'Node 26 is out. https://nodejs.org' }] }], usage: { input_tokens: 8000, output_tokens: 90 } })
     const next = this.script.shift() ?? 'I have nothing to say.'
     return spoken(typeof next === 'function' ? await next(body) : next)

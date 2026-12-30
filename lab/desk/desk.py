@@ -129,6 +129,24 @@ def views(paths):
     return out
 
 
+def whole_page(cards):
+    from PIL import Image
+    pictures = [Image.open(card).convert('RGB') for card in cards]
+    columns = 1 if len(pictures) < 3 else 2
+    each = -(-len(pictures) // columns)
+    parts = [pictures[at:at + each] for at in range(0, len(pictures), each)]
+    wide = max(picture.width for picture in pictures)
+    sheet = Image.new('RGB', (columns * wide + 40 * (columns - 1), max(sum(picture.height for picture in part) for part in parts)), '#d0d0d0')
+    for column, part in enumerate(parts):
+        top = 0
+        for picture in part:
+            sheet.paste(picture, (column * (wide + 40), top))
+            top += picture.height
+    sheet.thumbnail((1700, 1700))
+    sheet.save('/tmp/look.png', 'JPEG', quality=86)
+    return base64.b64encode(pathlib.Path('/tmp/look.png').read_bytes()).decode()
+
+
 def python(job):
     before = seen()
     pathlib.Path('/tmp/code.py').write_text(job['text'])
@@ -313,7 +331,7 @@ def page(job):
     (OUT / 'page.pdf').rename(OUT / f'{name}.pdf')
     pages = int(re.search(r'Pages:\s+(\d+)', run(['pdfinfo', str(OUT / f'{name}.pdf')], 10)[1])[1])
     used = named(job['text'])
-    return {'failed': False, 'said': '', 'cards': [packed(card) for card in cards], 'files': [packed(OUT / f'{name}.pdf')], 'pages': pages, 'used': used, 'looks': [] if kind == 'markdown' else looks(cards), 'views': views(cards)}
+    return {'failed': False, 'said': '', 'cards': [packed(card) for card in cards], 'files': [packed(OUT / f'{name}.pdf')], 'pages': pages, 'used': used, 'looks': [whole_page(cards)] if kind == 'markdown' else looks(cards), 'views': views(cards)}
 
 
 def main():

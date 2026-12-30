@@ -741,7 +741,7 @@ test('he shows a page as pictures and a PDF, and calculates', async () => {
     town.jobs.push(job)
     return { ms: 900, ...made.shift() }
   }
-  town.exams = ['1. Two beams come in, but it must be one.', 'never asked']
+  town.exams = ['1. Two beams come in, but it must be one.', 'OK', 'never asked']
   town.script.push([['run_code', { text: 'print(532 / 4 / 1.33)', show: ['film.png', 'data.csv'] }]], [['show_page', { title: 'Thin films', text: '$\\foo$' }]], [['show_page', { title: 'Thin films', text: 'Two beams come in. ![](film.png)' }]], [['show_page', { title: 'Thin films', text: 'So $\\Delta = 2nt$. ![](film.png)' }]], 'there you go, two waves out of step. I also fixed step 2, where two beams came in.')
   const question = town.ask(ADA, 'explain thin film interference')
   const post = await town.until(() => town.posts().find(({ components }) => components), 'a page')
@@ -757,13 +757,35 @@ test('he shows a page as pictures and a PDF, and calculates', async () => {
   assert.match(seen(), /There is a mistake in the page/)
   assert.match(seen(), /somebody who knows the subject has checked it and says:\\n1\. Two beams come in, but it must be one/)
   const exams = town.asked.filter(({ system }) => /strict examiner/.test(system))
-  assert.deepEqual([exams.length, exams[0].messages[0].content.map(({ type }) => type), exams[0].model], [1, ['image', 'text'], 'claude-haiku-5-5'])
+  assert.deepEqual([exams.length, exams[0].messages[0].content.map(({ type }) => type), exams[0].model], [2, ['image', 'text'], 'claude-haiku-5-5'])
   assert.match(exams[0].messages[0].content[1].text, /They asked: explain thin film interference.*Two beams come in/s)
   assert.match(JSON.stringify(town.asked.at(-1).messages), /This is how it looks.*"type":"image"/)
   town.script.push('the flip at the top.')
   town.ask(ADA, 'what flips', { replies: town.messages[GENERAL].find(({ components }) => components?.length) })
   await town.until(() => town.posts().some(({ content }) => content === 'the flip at the top.'), 'a follow-up')
   assert.match(JSON.stringify(town.asked.at(-1).messages), /show_page showed everybody this page: So \$.*?2nt/)
+}, 20_000)
+
+test('a page is examined on every model, with all that was asked about it before', async () => {
+  await town.press(OWNER, 'g:model', ['openai/gpt-6-luna'])
+  const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  town.work = () => ({ ms: 900, looks: [pixel], cards: [{ name: 'card-1.png', body: pixel }], views: ['dGFsbA=='], files: [] })
+  const page = text => [['show_page', { title: 'Wedges', text }]]
+  const exams = () => town.asked.filter(({ instructions }) => /strict examiner/.test(instructions))
+  town.exams = ['OK', 'The lower plate is tilted, but it must be flat.', 'OK']
+  town.script.push(page('A wedge.'), 'there')
+  const first = town.ask(ADA, 'explain wedge fringes')
+  await town.until(() => town.posts().length === 1, 'a page')
+  const post = town.messages[GENERAL].find(({ components }) => components?.length)
+  town.script.push(page('Another wedge.'), page('A flat wedge.'), 'here')
+  town.ask(ADA, 'the lower glass is not horizontal', { replies: { ...post, message_reference: { message_id: first.id } } })
+  await town.until(() => town.posts().length === 2, 'another page')
+  await town.press(OWNER, 'g:model', ['anthropic/claude-haiku-5-5'])
+  const told = exams().map(({ input }) => input[0].content.at(-1).text)
+  assert.deepEqual([exams().length, exams()[0].input[0].content.map(({ type }) => type), exams()[0].reasoning.effort], [3, ['input_image', 'input_text'], 'medium'])
+  assert.match(told[0], /^They asked: explain wedge fringes\n/)
+  assert.match(told[1], /^They asked: explain wedge fringes\nThen, about what came of it: the lower glass is not horizontal\n/)
+  assert.match(JSON.stringify(town.asked.map(({ input }) => input)), /The lower plate is tilted, but it must be flat.*This is how it looks/)
 }, 20_000)
 
 test('what people send along and their faces are there to work with', async () => {

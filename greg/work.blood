@@ -52,6 +52,13 @@ priv fn question_behind(replied: Option<Quoted>, me: str) -> str {
     if replied is .Some(q) && q.author.id == me && q.message_reference is .Some(to) { to.message_id.clone() } else { "" }
 }
 
+pub fn asked_before(replied: Option<Quoted>, me: str, place: str) -> str needs { Store } fails { Broken } {
+    let rows = Store.rows("SELECT coalesce((SELECT said FROM chains WHERE chains.message = work.message), ''), question FROM work WHERE message = ? AND place = ?", [text(question_behind(replied, me)), text(place)])?
+    if rows.is_empty() { return "" }
+    let (older, last) = (rows[0].text(0), rows[0].text(1))
+    if older == "" { last } else { "$older\nThen: $last" }
+}
+
 pub fn recent_work(place: str, user: str, replied: Option<Quoted>, me: str, since: u64, now: u64) -> Vec<Work> needs { Store } fails { Broken } {
     let meant = question_behind(replied, me)
     let out: Vec<Work> = []

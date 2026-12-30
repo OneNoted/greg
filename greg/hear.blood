@@ -127,6 +127,11 @@ pub fn hear(m: Message, me: str, known: Vec<Nick>, now: u64) -> Option<Start> ne
     let has_ranks = ranks_for(server)? != ""
     let about_here = about_server(p.server, p.here, who.id)?
     let scene = Scene { made: sources_of(m.referenced_message, me, m.channel_id, std.num.max(since, since_mine), now)?, rules: rules_of(server)?, runs_him, reminder: reminder(s.persona), season: running_season()?, has_ranks, work, past, games, about, above, place: p, m: heard, question, me: me.clone(), recent, others, unpinged: [u.id.clone() for u in people if wants_no_pings(u.id)?], soul: soul_of(who.id)?, own: facts_about(server, who.id, open, 12)?, shared: facts_about(server, EVERYONE, open, 12)?, powers: if allowed.moderation { powers } else { powers & ~MODERATES } }
+    let before = asked_before(m.referenced_message, me, m.channel_id)?
+    if before != "" {
+        run("INSERT OR REPLACE INTO chains (message, said) VALUES (?, ?)", [text(m.id), text(clipped(before, 1_500))])?
+        run("UPDATE asks SET details = json_set(details, '$$.before', ?) WHERE message = ?", [text(clipped(before, 1_500)), text(m.id)])?
+    }
     let seen = pictures(scene.m, scene.about, scene.recent, me)
     for one in scene.made { if one.kind.starts_with("film") { run("UPDATE asks SET details = json_set(details, '$$.made', ?) WHERE message = ?", [text(one.message), text(m.id)])? } }
     let told = opening(scene)

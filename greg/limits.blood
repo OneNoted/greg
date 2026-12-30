@@ -117,6 +117,7 @@ pub fn tidy(s: Settings, now: u64) needs { Store } fails { Broken } {
     run("DELETE FROM pings WHERE at < ?", [int(now.saturating_sub(HOUR_MS))])?
     run("DELETE FROM files WHERE message IN (SELECT message FROM asks WHERE state NOT IN ('checking', 'running', 'waiting', 'posting'))", [])?
     run("DELETE FROM work WHERE at < ?", [int(now.saturating_sub(DAY_MS))])?
+    run("DELETE FROM chains WHERE message NOT IN (SELECT message FROM work) AND message NOT IN (SELECT message FROM asks WHERE state IN ('running', 'waiting', 'posting'))", [])?
     run("DELETE FROM drafts WHERE message NOT IN (SELECT message FROM asks)", [])?
     run("DELETE FROM approvals WHERE until < ?", [int(now.saturating_sub(DAY_MS))])?
     run("DELETE FROM pages WHERE at < ?", [int(now.saturating_sub(PAGE_MS))])?

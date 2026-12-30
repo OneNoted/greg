@@ -18,7 +18,7 @@ if [[ $(cat build/.praxis 2>/dev/null) != "$commit" ]]; then
   out=$PWD/build
   (cd "$work" && blood build praxis.durable.wasm $target --opt s -o "$out/core.wasm") & jobs+=($!)
   (cd "$work" && blood --slot scripts build praxis.durable.wasm.scripts $target --opt s -o "$out/scripts.wasm") & jobs+=($!)
-  for file in agent lend extension scripts files; do cp "$work/praxis-durable/wasm/$file.mjs" build/; done
+  for file in agent conversation lend extension scripts files; do cp "$work/praxis-durable/wasm/$file.mjs" build/; done
 fi
 blood pkg fetch
 blood --slot charts build charts $target --opt s -o build/charts.wasm & jobs+=($!)

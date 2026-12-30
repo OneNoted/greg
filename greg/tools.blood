@@ -9,7 +9,7 @@ priv const PEOPLE: str = "User ids whose avatars you want to use. They are then 
 priv const MOST_TIME_OUT_MINUTES: u64 = 40_320
 
 @derive(Eq, Show, std.Json)
-pub struct Job { pub asked: Asked, pub at: str, pub roles: Vec<str>, pub me: str, pub question: str, pub made: str = "" }
+pub struct Job { pub asked: Asked, pub at: str, pub roles: Vec<str>, pub me: str, pub question: str, pub made: str = "", pub before: str = "" }
 
 @derive(std.Json)
 pub struct Tool { pub name: str, pub about: str, pub input: std.json.Value, pub approval: bool = false }
